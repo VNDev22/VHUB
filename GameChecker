@@ -1,0 +1,7 @@
+local PLACE_ID = 155615604
+
+if game.PlaceId == PLACE_ID then
+    loadstring(game:HttpGet(
+        "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/Assembling"
+    ))()
+end
