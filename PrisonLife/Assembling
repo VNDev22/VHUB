@@ -1,11 +1,13 @@
-
 -- Prison Life Edition / Assembling
--- Wave entry point. Fetches and executes the complete local-client script
--- from this repository's PrisonLife directory.
+-- Wave entry point. ScriptFunctions supplies the shared prelude and runtime;
+-- UiTemplates supplies the replacement UI source between those two segments.
 
 local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/"
 local EDITION_NAME = "Prison Life Edition"
 local SOURCE_PREFIX = "[" .. EDITION_NAME .. "]"
+
+local UI_START_MARKER = "--============================================================\n-- REMOVE PREVIOUS GUI"
+local RUNTIME_START_MARKER = "--============================================================\n-- MINIMIZE / RESTORE"
 
 local function fetchSource(fileName)
     local ok, source = pcall(function()
@@ -19,17 +21,89 @@ local function fetchSource(fileName)
     return source
 end
 
-local source = fetchSource("ScriptFunctions")
-local mainChunk, compileError = loadstring(
-    source,
-    "@PrisonLife/" .. EDITION_NAME
+local function findUniqueMarker(source, marker, description)
+    local first = string.find(source, marker, 1, true)
+
+    if not first then
+        error(SOURCE_PREFIX .. " Could not find " .. description .. " in ScriptFunctions.", 0)
+    end
+
+    if string.find(source, marker, first + #marker, true) then
+        error(SOURCE_PREFIX .. " Found multiple " .. description .. " markers in ScriptFunctions.", 0)
+    end
+
+    return first
+end
+
+local scriptFunctionsSource = fetchSource("ScriptFunctions")
+local uiModuleSource = fetchSource("UiTemplates")
+
+-- UiTemplates is a module that returns its UI code as source text.
+local uiModuleChunk, uiModuleCompileError = loadstring(
+    uiModuleSource,
+    "@PrisonLife/UiTemplates"
+)
+
+if not uiModuleChunk then
+    error(SOURCE_PREFIX .. " UiTemplates compile error: " .. tostring(uiModuleCompileError), 0)
+end
+
+local uiOk, templates = pcall(uiModuleChunk)
+
+if not uiOk then
+    error(SOURCE_PREFIX .. " UiTemplates loading error: " .. tostring(templates), 0)
+end
+
+if type(templates) ~= "string" or templates == "" then
+    error(SOURCE_PREFIX .. " UiTemplates did not return source text.", 0)
+end
+
+-- ScriptFunctions currently contains an older embedded UI section.
+-- Replace only that section with UiTemplates, preserving the shared locals
+-- and the original runtime that follows it.
+local uiStart = findUniqueMarker(
+    scriptFunctionsSource,
+    UI_START_MARKER,
+    "UI start"
+)
+
+local runtimeStart = findUniqueMarker(
+    scriptFunctionsSource,
+    RUNTIME_START_MARKER,
+    "runtime start"
+)
+
+if runtimeStart <= uiStart then
+    error(SOURCE_PREFIX .. " ScriptFunctions has an invalid UI/runtime section order.", 0)
+end
+
+if not string.find(templates, "REMOVE PREVIOUS GUI", 1, true)
+    or not string.find(templates, "CreateInfoRow(26,", 1, true) then
+    error(SOURCE_PREFIX .. " UiTemplates is missing expected UI section content.", 0)
+end
+
+local prelude = scriptFunctionsSource:sub(1, uiStart - 1)
+local runtime = scriptFunctionsSource:sub(runtimeStart)
+
+local assembledSource = table.concat({
+    prelude,
+    "\n-- ===== UI TEMPLATES =====\n",
+    templates,
+    "\n-- ===== SCRIPT RUNTIME =====\n",
+    runtime,
+}, "\n")
+
+local mainChunk, mainCompileError = loadstring(
+    assembledSource,
+    "@PrisonLife/PrisonLifeEdition"
 )
 
 if not mainChunk then
-    error(SOURCE_PREFIX .. " Compile error: " .. tostring(compileError), 0)
+    error(SOURCE_PREFIX .. " Assembled script compile error: " .. tostring(mainCompileError), 0)
 end
 
 local ok, runtimeError = pcall(mainChunk)
+
 if not ok then
     error(SOURCE_PREFIX .. " Runtime error: " .. tostring(runtimeError), 0)
 end
