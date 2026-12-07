@@ -172,7 +172,7 @@ StatusText.Parent = StatusChip
 
 local DragArea = Instance.new("Frame")
 
-DragArea.Size = UDim2.new(1, -184, 1, 0)
+DragArea.Size = UDim2.new(1, -190, 1, 0)
 DragArea.BackgroundTransparency = 1
 DragArea.Active = true
 DragArea.Parent = Header
@@ -187,7 +187,7 @@ Title.Text = "PRISON LIFE EDITION"
 Title.TextColor3 = Colors.White
 
 Title.Font = Enum.Font.GothamBold
-Title.TextSize = 16
+Title.TextSize = 13
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.Parent = DragArea
 
@@ -286,7 +286,7 @@ local function CreateTabButton(text, position)
     button.Text = text
     button.TextColor3 = Colors.Muted
     button.Font = Enum.Font.GothamBold
-    button.TextSize = 10
+    button.TextSize = string.find(text, "MAP") and 8 or 10
     button.Parent = TabBar
 
     Instance.new("UICorner", button).CornerRadius = UDim.new(0, 9)
