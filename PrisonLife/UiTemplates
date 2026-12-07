@@ -208,7 +208,7 @@ local function CreateTabButton(text, position)
     local button = Instance.new("TextButton")
     button.Name = text .. "Tab"
     button.Position = position
-    button.Size = UDim2.new(0.5, -4, 1, 0)
+    button.Size = UDim2.new(1 / 3, -6, 1, 0)
     button.BackgroundColor3 = Colors.Dark
     button.BorderSizePixel = 0
     button.AutoButtonColor = false
@@ -236,14 +236,20 @@ local function CreateTabButton(text, position)
     return button
 end
 
-local ControlsTabButton = CreateTabButton(
-    "◈   CONTROLS",
+local CombatTabButton = CreateTabButton(
+    "◈   COMBAT",
     UDim2.new(0, 0, 0, 0)
 )
 
+local MapManipulationTabButton = CreateTabButton(
+    "⌖   MAP MANIPULATION",
+    UDim2.new(1 / 3, 4, 0, 0)
+)
+MapManipulationTabButton.Name = "MapManipulationTab"
+
 local InfoTabButton = CreateTabButton(
     "ⓘ   INFO",
-    UDim2.new(0.5, 4, 0, 0)
+    UDim2.new(2 / 3, 8, 0, 0)
 )
 
 --============================================================
@@ -305,6 +311,40 @@ Content.BackgroundTransparency = 1
 Content.GroupTransparency = 0
 Content.Parent = Main
 
+local MapPage = Instance.new("CanvasGroup")
+MapPage.Name = "MapManipulationPage"
+MapPage.Position = Content.Position
+MapPage.Size = Content.Size
+MapPage.BackgroundTransparency = 1
+MapPage.GroupTransparency = 0
+MapPage.Visible = false
+MapPage.Parent = Main
+
+local MapScroll = Instance.new("ScrollingFrame")
+MapScroll.Name = "MapManipulationScroll"
+MapScroll.Size = UDim2.fromScale(1, 1)
+MapScroll.BackgroundTransparency = 1
+MapScroll.BorderSizePixel = 0
+MapScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+MapScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+MapScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+MapScroll.ScrollBarThickness = 3
+MapScroll.ScrollBarImageColor3 = Colors.Accent
+MapScroll.ScrollBarImageTransparency = 0.15
+MapScroll.Parent = MapPage
+
+local MapPadding = Instance.new("UIPadding")
+MapPadding.PaddingTop = UDim.new(0, 2)
+MapPadding.PaddingBottom = UDim.new(0, 8)
+MapPadding.PaddingLeft = UDim.new(0, 2)
+MapPadding.PaddingRight = UDim.new(0, 7)
+MapPadding.Parent = MapScroll
+
+local MapLayout = Instance.new("UIListLayout")
+MapLayout.Padding = UDim.new(0, 5)
+MapLayout.SortOrder = Enum.SortOrder.LayoutOrder
+MapLayout.Parent = MapScroll
+
 local InfoPage = Instance.new("CanvasGroup")
 InfoPage.Name = "InfoPage"
 InfoPage.Position = Content.Position
@@ -339,24 +379,38 @@ InfoLayout.Padding = UDim.new(0, 8)
 InfoLayout.SortOrder = Enum.SortOrder.LayoutOrder
 InfoLayout.Parent = InfoScroll
 
-local ActivePage = "CONTROLS"
+local ActivePage = "COMBAT"
 
 local function GetActivePage()
-    return ActivePage == "INFO" and InfoPage or Content
+    if ActivePage == "MAPMANIPULATION" then
+        return MapPage
+    end
+
+    if ActivePage == "INFO" then
+        return InfoPage
+    end
+
+    return Content
 end
 
 local function RefreshTabStyles()
-    local controlsActive = ActivePage == "CONTROLS"
+    local combatActive = ActivePage == "COMBAT"
+    local mapActive = ActivePage == "MAPMANIPULATION"
+    local infoActive = ActivePage == "INFO"
 
-    TweenTo(ControlsTabButton, 0.16, {
-        BackgroundColor3 = controlsActive and Colors.Accent or Colors.Dark
+    TweenTo(CombatTabButton, 0.16, {
+        BackgroundColor3 = combatActive and Colors.Accent or Colors.Dark
+    })
+    TweenTo(MapManipulationTabButton, 0.16, {
+        BackgroundColor3 = mapActive and Colors.Accent or Colors.Dark
     })
     TweenTo(InfoTabButton, 0.16, {
-        BackgroundColor3 = not controlsActive and Colors.Accent or Colors.Dark
+        BackgroundColor3 = infoActive and Colors.Accent or Colors.Dark
     })
 
-    ControlsTabButton.TextColor3 = controlsActive and Colors.Black or Colors.Muted
-    InfoTabButton.TextColor3 = not controlsActive and Colors.Black or Colors.Muted
+    CombatTabButton.TextColor3 = combatActive and Colors.Black or Colors.Muted
+    MapManipulationTabButton.TextColor3 = mapActive and Colors.Black or Colors.Muted
+    InfoTabButton.TextColor3 = infoActive and Colors.Black or Colors.Muted
 end
 
 local function SetActivePage(pageName)
@@ -367,7 +421,10 @@ local function SetActivePage(pageName)
         ClosePlayerDropdown()
     end
 
-    if closing or (pageName ~= "CONTROLS" and pageName ~= "INFO") then
+    if closing
+        or (pageName ~= "COMBAT"
+            and pageName ~= "MAPMANIPULATION"
+            and pageName ~= "INFO") then
         return
     end
 
@@ -396,8 +453,12 @@ local function SetActivePage(pageName)
     })
 end
 
-Connect(ControlsTabButton.MouseButton1Click, function()
-    SetActivePage("CONTROLS")
+Connect(CombatTabButton.MouseButton1Click, function()
+    SetActivePage("COMBAT")
+end)
+
+Connect(MapManipulationTabButton.MouseButton1Click, function()
+    SetActivePage("MAPMANIPULATION")
 end)
 
 Connect(InfoTabButton.MouseButton1Click, function()
@@ -416,7 +477,7 @@ Layout.Parent = Content
 -- ROW FACTORY
 --============================================================
 
-local function CreateRow(order, height)
+local function CreateRow(order, height, parent)
 
     local row = Instance.new("Frame")
 
@@ -426,7 +487,7 @@ local function CreateRow(order, height)
     row.BorderSizePixel = 0
 
     row.LayoutOrder = order
-    row.Parent = Content
+    row.Parent = parent or Content
 
     Instance.new("UICorner", row).CornerRadius =
         UDim.new(0, 10)
@@ -441,13 +502,13 @@ local function CreateRow(order, height)
     return row
 end
 
-local function CreateSectionLabel(order, text)
+local function CreateSectionLabel(order, text, parent)
     local section = Instance.new("Frame")
     section.Name = "Section_" .. text:gsub("%W+", "")
     section.Size = UDim2.new(1, 0, 0, 18)
     section.BackgroundTransparency = 1
     section.LayoutOrder = order
-    section.Parent = Content
+    section.Parent = parent or Content
 
     local label = Instance.new("TextLabel")
     label.BackgroundTransparency = 1
@@ -475,9 +536,9 @@ end
 -- TOGGLE FACTORY
 --============================================================
 
-local function CreateToggle(order, name, initial, callback)
+local function CreateToggle(order, name, initial, callback, parent)
 
-    local row = CreateRow(order, 40)
+    local row = CreateRow(order, 40, parent)
 
     local label = Instance.new("TextLabel")
 
@@ -1669,6 +1730,37 @@ Footer.Font = Enum.Font.GothamMedium
 Footer.TextSize = 9
 Footer.LayoutOrder = 15
 Footer.Parent = Content
+
+--============================================================
+-- MAP MANIPULATION PAGE CONTENT
+
+CreateSectionLabel(1, "Map manipulation", MapScroll)
+
+local DoorsToggle
+DoorsToggle = CreateToggle(
+    2,
+    "DOORS",
+    GetDoorsDestroyed(),
+    function(enabled)
+        if not SetDoorsDestroyed(enabled) then
+            DoorsToggle.SetState(not enabled, false)
+        end
+    end,
+    MapScroll
+)
+
+local FencesToggle
+FencesToggle = CreateToggle(
+    3,
+    "FENCES",
+    GetFencesDestroyed(),
+    function(enabled)
+        if not SetFencesDestroyed(enabled) then
+            FencesToggle.SetState(not enabled, false)
+        end
+    end,
+    MapScroll
+)
 
 --============================================================
 -- INFO PAGE CONTENT
