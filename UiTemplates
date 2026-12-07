@@ -1,4 +1,4 @@
--- VHUB / UiTemplates
+-- PrisonLife / UiTemplates
 -- UI construction, controls, styling, and information-page source segment.
 -- Returned as source for Assembling to compile in the shared original scope.
 
@@ -8,8 +8,8 @@ return [=====[
 --============================================================
 
 for _, name in ipairs({
-    "ArenaOverlay",
-    "ArenaMenu"
+    "PrisonLifeOverlay",
+    "PrisonLifeMenu"
 }) do
 
     local old = PlayerGui:FindFirstChild(name)
@@ -26,7 +26,7 @@ end
 
 OverlayGui = Instance.new("ScreenGui")
 
-OverlayGui.Name = "ArenaOverlay"
+OverlayGui.Name = "PrisonLifeOverlay"
 OverlayGui.IgnoreGuiInset = true
 OverlayGui.ResetOnSpawn = false
 OverlayGui.DisplayOrder = 10
@@ -34,7 +34,7 @@ OverlayGui.Parent = PlayerGui
 
 MenuGui = Instance.new("ScreenGui")
 
-MenuGui.Name = "ArenaMenu"
+MenuGui.Name = "PrisonLifeMenu"
 MenuGui.IgnoreGuiInset = true
 MenuGui.ResetOnSpawn = false
 MenuGui.DisplayOrder = 20
@@ -118,7 +118,7 @@ Title.Position = UDim2.fromOffset(18, 8)
 Title.Size = UDim2.new(1, -15, 0, 25)
 
 Title.BackgroundTransparency = 1
-Title.Text = "ARENA CONTROL"
+Title.Text = "PRISON LIFE EDITION"
 Title.TextColor3 = Colors.White
 
 Title.Font = Enum.Font.GothamBold
@@ -1119,7 +1119,7 @@ local function CreateTeamSelector(order)
                 ResetTargetAfterTeamChange()
                 dropdown.Visible = false
 
-                print("[ARENA] Target team:", option.Label)
+                print("[PRISON LIFE EDITION] Target team:", option.Label)
             end)
             table.insert(optionConnections, connection)
 
@@ -1433,7 +1433,7 @@ local function CreatePlayerSelector(order)
             RefreshButton()
             ResetTargetAfterPlayerChange()
             RebuildOptions()
-            print("[ARENA] Target player filter: ALL PLAYERS")
+            print("[PRISON LIFE EDITION] Target player filter: ALL PLAYERS")
         end))
 
         local playerList = GetPlayersForList()
@@ -1607,7 +1607,7 @@ local function SetAimEnabled(value)
     end
 
     print(
-        "[ARENA] Aim Assist:",
+        "[PRISON LIFE EDITION] Aim Assist:",
         Config.AimAssist and "ON" or "OFF"
     )
 
@@ -1654,7 +1654,7 @@ CreatePlayerSelector(13)
 AutoFireToggle = CreateToggle(14, "AUTO FIRE [10 SHOTS/SEC]", Config.AutoFire, function(v)
     Config.AutoFire = v
     AutoFireAccumulator = 0
-    print("[ARENA] Auto Fire:", v and "ON" or "OFF")
+    print("[PRISON LIFE EDITION] Auto Fire:", v and "ON" or "OFF")
 end)
 
 local Footer = Instance.new("TextLabel")
@@ -1733,7 +1733,7 @@ local function CreateInfoHero(order)
     eyebrow.Position = UDim2.fromOffset(14, 12)
     eyebrow.Size = UDim2.new(1, -112, 0, 14)
     eyebrow.Font = Enum.Font.GothamBold
-    eyebrow.Text = "ARENA CONTROL  /  INFO"
+    eyebrow.Text = "PRISON LIFE EDITION  /  INFO"
     eyebrow.TextColor3 = Colors.Accent
     eyebrow.TextSize = 9
     eyebrow.TextXAlignment = Enum.TextXAlignment.Left
