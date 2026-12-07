@@ -1,8 +1,12 @@
--- VHUB / Assembling
+
+-- Prison Life Edition / Assembling
 -- Wave entry point. Fetches the two local-client source components from this
 -- repository, then compiles their ordered source segments as one Luau chunk.
 
 local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/"
+
+local EDITION_NAME = "Prison Life Edition"
+local SOURCE_PREFIX = "[" .. EDITION_NAME .. "]"
 
 local function fetchSource(fileName)
     local ok, source = pcall(function()
@@ -10,7 +14,7 @@ local function fetchSource(fileName)
     end)
 
     if not ok or type(source) ~= "string" or source == "" then
-        error("[VHUB] Could not download " .. fileName .. ": " .. tostring(source), 0)
+        error(SOURCE_PREFIX .. " Could not download " .. fileName .. ": " .. tostring(source), 0)
     end
 
     return source
@@ -18,15 +22,15 @@ end
 
 local function compileModule(fileName)
     local source = fetchSource(fileName)
-    local compiler, compileError = loadstring(source, "@VHUB/" .. fileName)
+    local compiler, compileError = loadstring(source, "@" .. EDITION_NAME .. "/" .. fileName)
 
     if not compiler then
-        error("[VHUB] Compile error in " .. fileName .. ": " .. tostring(compileError), 0)
+        error(SOURCE_PREFIX .. " Compile error in " .. fileName .. ": " .. tostring(compileError), 0)
     end
 
     local ok, result = pcall(compiler)
     if not ok then
-        error("[VHUB] Error loading " .. fileName .. ": " .. tostring(result), 0)
+        error(SOURCE_PREFIX .. " Error loading " .. fileName .. ": " .. tostring(result), 0)
     end
 
     return result
@@ -38,29 +42,33 @@ local templates = compileModule("UiTemplates")
 if type(functions) ~= "table"
     or type(functions.Prelude) ~= "string"
     or type(functions.Runtime) ~= "string" then
-    error("[VHUB] ScriptFunctions returned an invalid structure.", 0)
+    error(SOURCE_PREFIX .. " ScriptFunctions returned an invalid structure.", 0)
 end
 
 if type(templates) ~= "string" then
-    error("[VHUB] UiTemplates did not return source text.", 0)
+    error(SOURCE_PREFIX .. " UiTemplates did not return source text.", 0)
 end
 
--- Keep the exact source order from v29.0. This preserves lexical locals and
--- lets UI callbacks close over the same Config, state, and feature functions.
+-- Preserve the original source order to maintain lexical locals,
+-- shared configuration, state, and feature-function closures.
 local assembledSource = table.concat({
     functions.Prelude,
-    "\n-- ===== UI TEMPLATES =====\n",
+    "\n-- ===== PRISON LIFE EDITION UI TEMPLATES =====\n",
     templates,
-    "\n-- ===== SCRIPT RUNTIME =====\n",
+    "\n-- ===== PRISON LIFE EDITION SCRIPT RUNTIME =====\n",
     functions.Runtime,
 }, "\n")
 
-local mainChunk, mainCompileError = loadstring(assembledSource, "@VHUB/ArenaDebugMenu_v29")
+local mainChunk, mainCompileError = loadstring(
+    assembledSource,
+    "@PrisonLife/PrisonLifeEdition"
+)
+
 if not mainChunk then
-    error("[VHUB] Assembled script compile error: " .. tostring(mainCompileError), 0)
+    error(SOURCE_PREFIX .. " Assembled script compile error: " .. tostring(mainCompileError), 0)
 end
 
 local ok, runtimeError = pcall(mainChunk)
 if not ok then
-    error("[VHUB] Runtime error: " .. tostring(runtimeError), 0)
+    error(SOURCE_PREFIX .. " Runtime error: " .. tostring(runtimeError), 0)
 end
