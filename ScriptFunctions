@@ -1,0 +1,2454 @@
+-- VHUB / ScriptFunctions
+-- Functional source segments from Arena Debug Menu v29.0.
+-- ScriptFunctions are assembled with UiTemplates into one Luau chunk so the
+-- original shared lexical scope and callback bindings remain intact.
+
+return {
+    Prelude = [=====[
+--============================================================
+-- ARENA DEBUG MENU v29.0
+-- AUTOMATIC PLAYER + NPC DETECTION
+-- LocalScript | StarterPlayerScripts
+--============================================================
+
+local Players = game:GetService("Players")
+local Teams = game:GetService("Teams")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--============================================================
+-- CONFIGURATION
+--============================================================
+
+local Config = {
+    ESP = true,
+    Lines = true,
+    Boxes = true,
+    Health = true,
+
+    AimAssist = false,
+    AutoFire = false,
+
+    AimSpeed = 50,
+    AimBackSpeed = 50,
+    Range = 0, -- 0 = unlimited; any positive value is a distance in studs
+    TargetTeam = "Enemies", -- "Enemies", "All", or a Team instance
+    TargetPlayers = {}, -- [UserId] = true; explicit multi-player allowlist
+    TargetPlayerFilterEnabled = false, -- false means any player allowed by TargetTeam
+
+    LineThickness = 2,
+    BoxThickness = 2,
+
+    TargetPart = "Head"
+}
+
+local NEAR_PLANE = 0.5
+local RENDER_NAME = "ArenaDebugMenu_v29"
+
+local AIM_MIN_SPEED = 1
+local AIM_MAX_SPEED = 100
+local BACK_TURN_ANGLE = 40
+local TARGET_SCAN_INTERVAL = 0.05 -- 20 target scans per second
+local ESP_UPDATE_INTERVAL = 1 / 30 -- 30 visual updates per second
+local AUTO_FIRE_INTERVAL = 0.1 -- maximum 10 Tool activations per second
+
+local WINDOW_SIZE = UDim2.fromOffset(366, 800)
+local MINIMIZED_SIZE = UDim2.fromOffset(366, 62)
+
+--============================================================
+-- REGISTRIES
+--============================================================
+
+local Characters = {}
+local HumanoidToModel = {}
+local ModelConnections = {}
+
+local Connections = {}
+local ActiveTweens = {}
+local TweensByObject = {}
+
+local alive = true
+local closing = false
+local minimized = false
+local menuVisible = true
+
+local AimToggle
+local AutoFireToggle
+local ToggleTargetPart
+local CycleAimTarget
+local ManualTargetModel = nil
+local TargetSelectionChanged = false
+local CloseTeamDropdown
+local ClosePlayerDropdown
+
+-- Forward-declared aim state used by the E-key target cycler.
+local ActiveAimTarget = nil
+local ActiveAimUsesBackSpeed = false
+local CachedAimTargetPart = nil
+local CachedAimTargetModel = nil
+local TargetScanAccumulator = TARGET_SCAN_INTERVAL
+local AutoFireAccumulator = 0
+local AutoFireBusy = false
+
+local CachedCharacter
+local CachedRoot
+local CachedHead
+local CachedOffset
+
+local OverlayGui
+local MenuGui
+
+--============================================================
+-- COLORS
+--============================================================
+
+local Colors = {
+    Background = Color3.fromRGB(13, 16, 23),
+    Header = Color3.fromRGB(19, 24, 34),
+    Row = Color3.fromRGB(25, 31, 43),
+
+    Border = Color3.fromRGB(65, 78, 101),
+
+    White = Color3.fromRGB(239, 244, 252),
+    Muted = Color3.fromRGB(145, 158, 179),
+    WhiteHover = Color3.fromRGB(255, 255, 255),
+
+    Accent = Color3.fromRGB(91, 166, 255),
+    TeammateESP = Color3.fromRGB(174, 100, 255),
+
+    Dark = Color3.fromRGB(32, 40, 54),
+    DarkHover = Color3.fromRGB(45, 56, 74),
+
+    Black = Color3.fromRGB(8, 12, 18)
+}
+
+--============================================================
+-- CONNECTION MANAGER
+--============================================================
+
+local function Connect(signal, callback)
+
+    local connection = signal:Connect(function(...)
+
+        if alive then
+            callback(...)
+        end
+
+    end)
+
+    table.insert(Connections, connection)
+
+    return connection
+end
+
+local function Once(signal, callback)
+
+    local connection
+
+    connection = signal:Connect(function(...)
+
+        connection:Disconnect()
+
+        for i = #Connections, 1, -1 do
+
+            if Connections[i] == connection then
+                table.remove(Connections, i)
+                break
+            end
+
+        end
+
+        if alive then
+            callback(...)
+        end
+
+    end)
+
+    table.insert(Connections, connection)
+
+    return connection
+end
+
+
+--============================================================
+-- TWEEN MANAGER
+--============================================================
+
+local function TweenTo(object, duration, properties, callback)
+
+    if not alive then
+        return nil
+    end
+
+    local previous = TweensByObject[object]
+
+    if previous then
+
+        pcall(function()
+            previous:Cancel()
+        end)
+
+    end
+
+    local success, tween = pcall(function()
+
+        return TweenService:Create(
+            object,
+            TweenInfo.new(
+                duration,
+                Enum.EasingStyle.Quint,
+                Enum.EasingDirection.Out
+            ),
+            properties
+        )
+
+    end)
+
+    if not success or not tween then
+        return nil
+    end
+
+    ActiveTweens[tween] = true
+    TweensByObject[object] = tween
+
+    Once(tween.Completed, function(state)
+
+        ActiveTweens[tween] = nil
+
+        if TweensByObject[object] == tween then
+            TweensByObject[object] = nil
+        end
+
+        if callback then
+            callback(state)
+        end
+
+    end)
+
+    tween:Play()
+
+    return tween
+end
+
+local function AnimatePress(scale)
+
+    TweenTo(scale, 0.09, {
+        Scale = 0.94
+    }, function(state)
+
+        if state == Enum.PlaybackState.Completed then
+
+            TweenTo(scale, 0.12, {
+                Scale = 1
+            })
+
+        end
+
+    end)
+
+end
+
+--============================================================
+-- VISUAL HELPERS
+--============================================================
+
+local function HideRectangleLayer(layer)
+
+    if not layer then
+        return
+    end
+
+    for _, edge in pairs(layer.Edges) do
+        edge.Visible = false
+    end
+
+end
+
+--============================================================
+-- CHARACTER CLEANUP
+--============================================================
+
+local function RemoveCharacter(model)
+
+    local entry = Characters[model]
+
+    if not entry then
+        return
+    end
+
+    -- Remove line.
+
+    if entry.Line then
+        entry.Line.Outline:Destroy()
+        entry.Line.Inner:Destroy()
+    end
+
+    -- Remove box.
+
+    if entry.Box then
+
+        for _, edge in pairs(entry.Box.Outline.Edges) do
+            edge:Destroy()
+        end
+
+        for _, edge in pairs(entry.Box.Inner.Edges) do
+            edge:Destroy()
+        end
+
+        entry.Box.Health:Destroy()
+
+    end
+
+    -- Remove Humanoid reference.
+
+    if entry.Humanoid then
+        HumanoidToModel[entry.Humanoid] = nil
+    end
+
+    Characters[model] = nil
+
+end
+
+local function RemoveModelConnections(model)
+
+    local connections = ModelConnections[model]
+
+    if not connections then
+        return
+    end
+
+    for _, connection in ipairs(connections) do
+
+        pcall(function()
+            connection:Disconnect()
+        end)
+
+    end
+
+    ModelConnections[model] = nil
+
+end
+
+--============================================================
+-- GLOBAL CLEANUP
+--============================================================
+
+local function Cleanup()
+
+    if not alive then
+        return
+    end
+
+    alive = false
+    Config.AimAssist = false
+    Config.AutoFire = false
+    AutoFireAccumulator = 0
+
+    pcall(function()
+        RunService:UnbindFromRenderStep(RENDER_NAME)
+    end)
+
+    -- Disconnect global connections.
+
+    for _, connection in ipairs(Connections) do
+
+        pcall(function()
+            connection:Disconnect()
+        end)
+
+    end
+
+    table.clear(Connections)
+
+    -- Disconnect model connections.
+
+    for model in pairs(ModelConnections) do
+        RemoveModelConnections(model)
+    end
+
+    -- Cancel animations.
+
+    for tween in pairs(ActiveTweens) do
+
+        pcall(function()
+            tween:Cancel()
+        end)
+
+    end
+
+    table.clear(ActiveTweens)
+    table.clear(TweensByObject)
+
+    -- Remove visual objects.
+
+    local models = {}
+
+    for model in pairs(Characters) do
+        table.insert(models, model)
+    end
+
+    for _, model in ipairs(models) do
+        RemoveCharacter(model)
+    end
+
+    table.clear(HumanoidToModel)
+
+    -- Remove interfaces.
+
+    if OverlayGui then
+        OverlayGui:Destroy()
+    end
+
+    if MenuGui then
+        MenuGui:Destroy()
+    end
+
+    CachedCharacter = nil
+    CachedRoot = nil
+    CachedHead = nil
+    CachedOffset = nil
+
+    print("[ARENA v29] Cleanup completed.")
+
+end
+]=====],
+    Runtime = [=====[--============================================================
+-- MINIMIZE / RESTORE
+--============================================================
+
+Connect(MinimizeButton.MouseButton1Click, function()
+
+    if CloseTeamDropdown then
+        CloseTeamDropdown()
+    end
+    if ClosePlayerDropdown then
+        ClosePlayerDropdown()
+    end
+
+    if closing then
+        return
+    end
+
+    if not minimized then
+
+        minimized = true
+        MinimizeButton.Text = "□"
+
+        local activePage = GetActivePage()
+
+        TweenTo(activePage, 0.22, {
+            GroupTransparency = 1
+        }, function(state)
+
+            if state == Enum.PlaybackState.Completed
+                and alive
+                and minimized then
+
+                activePage.Visible = false
+
+            end
+
+        end)
+
+        TweenTo(Main, 0.25, {
+            Size = MINIMIZED_SIZE
+        })
+
+    else
+
+        minimized = false
+        MinimizeButton.Text = "−"
+
+        local activePage = GetActivePage()
+        activePage.Visible = true
+        activePage.GroupTransparency = 1
+
+        Main.Size = MINIMIZED_SIZE
+
+        TweenTo(Main, 0.25, {
+            Size = WINDOW_SIZE
+        })
+
+        TweenTo(activePage, 0.22, {
+            GroupTransparency = 0
+        })
+
+    end
+
+end)
+
+--============================================================
+-- CLOSE
+--============================================================
+
+local function CloseMenu()
+
+    if closing or not alive then
+        return
+    end
+
+    closing = true
+    Main.Active = false
+
+    TweenTo(GetActivePage(), 0.22, {
+        GroupTransparency = 1
+    })
+
+    TweenTo(WindowScale, 0.25, {
+        Scale = 0.9
+    }, function(state)
+
+        if state == Enum.PlaybackState.Completed then
+            Cleanup()
+        end
+
+    end)
+
+end
+
+Connect(CloseButton.MouseButton1Click, CloseMenu)
+
+--============================================================
+-- OPEN / HIDE MENU
+--============================================================
+
+local function SetMenuVisible(visible)
+
+    if closing or not alive or menuVisible == visible then
+        return
+    end
+
+    menuVisible = visible
+
+    if visible then
+
+        Main.Visible = true
+        WindowScale.Scale = 0.94
+
+        TweenTo(WindowScale, 0.23, {
+            Scale = 1
+        })
+
+    else
+
+        if CloseTeamDropdown then
+            CloseTeamDropdown()
+        end
+
+        TweenTo(WindowScale, 0.22, {
+            Scale = 0.94
+        }, function(state)
+
+            if state == Enum.PlaybackState.Completed
+                and alive
+                and not menuVisible then
+
+                Main.Visible = false
+                WindowScale.Scale = 1
+
+            end
+
+        end)
+
+    end
+
+end
+
+--============================================================
+-- KEYBOARD
+--============================================================
+
+Connect(UserInputService.InputBegan, function(input, processed)
+
+    if processed or closing then
+        return
+    end
+
+    if input.KeyCode == Enum.KeyCode.Insert then
+
+        SetMenuVisible(not menuVisible)
+        return
+
+    end
+
+    if input.KeyCode == Enum.KeyCode.F then
+
+        if UserInputService:GetFocusedTextBox() then
+            return
+        end
+
+        SetAimEnabled(not Config.AimAssist)
+        return
+    end
+
+    if input.KeyCode == Enum.KeyCode.E then
+
+        if UserInputService:GetFocusedTextBox() then
+            return
+        end
+
+        if CycleAimTarget then
+            CycleAimTarget()
+        end
+
+    end
+
+end)
+
+--============================================================
+-- LINE VISUAL
+--============================================================
+
+local function CreateLineFrame(name, color, zIndex)
+
+    local frame = Instance.new("Frame")
+
+    frame.Name = name
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+
+    frame.BackgroundColor3 = color
+    frame.BackgroundTransparency = 0
+
+    frame.BorderSizePixel = 0
+    frame.Visible = false
+
+    frame.ZIndex = zIndex
+    frame.Parent = OverlayGui
+
+    return frame
+end
+
+local function CreateLine(model)
+
+    return {
+        Outline = CreateLineFrame(
+            "ESPLineOutline",
+            Colors.Black,
+            3
+        ),
+
+        Inner = CreateLineFrame(
+            "ESPLineInner",
+            Colors.White,
+            4
+        )
+    }
+
+end
+
+--============================================================
+-- BOX VISUAL
+--============================================================
+
+local function CreateRectangleLayer(name, color, zIndex)
+
+    local layer = {
+        Edges = {}
+    }
+
+    for _, edgeName in ipairs({
+        "Top",
+        "Bottom",
+        "Left",
+        "Right"
+    }) do
+
+        local edge = Instance.new("Frame")
+
+        edge.Name = name .. "_" .. edgeName
+
+        edge.BackgroundColor3 = color
+        edge.BackgroundTransparency = 0
+
+        edge.BorderSizePixel = 0
+        edge.Visible = false
+
+        edge.ZIndex = zIndex
+        edge.Parent = OverlayGui
+
+        layer.Edges[edgeName] = edge
+
+    end
+
+    return layer
+end
+
+local function SetRectangleLayerColor(layer, color)
+
+    for _, edge in pairs(layer.Edges) do
+        edge.BackgroundColor3 = color
+    end
+
+end
+
+local function SetRectangleLayer(
+    layer,
+    x,
+    y,
+    width,
+    height,
+    thickness
+)
+
+    local edges = layer.Edges
+
+    if width <= 0 or height <= 0 then
+
+        HideRectangleLayer(layer)
+        return
+
+    end
+
+    local t = math.max(
+        1,
+        math.min(thickness, width / 2, height / 2)
+    )
+
+    edges.Top.Position = UDim2.fromOffset(x, y)
+    edges.Top.Size = UDim2.fromOffset(width, t)
+
+    edges.Bottom.Position = UDim2.fromOffset(
+        x,
+        y + height - t
+    )
+
+    edges.Bottom.Size = UDim2.fromOffset(width, t)
+
+    edges.Left.Position = UDim2.fromOffset(x, y + t)
+
+    edges.Left.Size = UDim2.fromOffset(
+        t,
+        math.max(0, height - 2 * t)
+    )
+
+    edges.Right.Position = UDim2.fromOffset(
+        x + width - t,
+        y + t
+    )
+
+    edges.Right.Size = UDim2.fromOffset(
+        t,
+        math.max(0, height - 2 * t)
+    )
+
+    for _, edge in pairs(edges) do
+        edge.Visible = true
+    end
+
+end
+
+local function CreateBox(model)
+
+    local visual = {
+
+        Outline = CreateRectangleLayer(
+            "ESPBoxOutline",
+            Colors.Black,
+            5
+        ),
+
+        Inner = CreateRectangleLayer(
+            "ESPBoxInner",
+            Colors.White,
+            6
+        )
+
+    }
+
+    local health = Instance.new("TextLabel")
+
+    health.Name = "ESPHealth"
+    health.BackgroundTransparency = 1
+
+    health.TextColor3 = Colors.White
+    health.TextStrokeColor3 = Colors.Black
+    health.TextStrokeTransparency = 0
+
+    health.Font = Enum.Font.GothamBold
+    health.TextSize = 11
+
+    health.TextXAlignment = Enum.TextXAlignment.Center
+    health.Visible = false
+    health.ZIndex = 7
+
+    health.Parent = OverlayGui
+
+    visual.Health = health
+
+    return visual
+end
+
+--============================================================
+-- CHARACTER MODEL FINDER
+--============================================================
+
+local function FindContainingModel(humanoid)
+
+    local current = humanoid.Parent
+
+    while current and current ~= Workspace do
+
+        if current:IsA("Model") then
+            return current
+        end
+
+        current = current.Parent
+
+    end
+
+    return nil
+end
+
+--============================================================
+-- PLAYER / NPC CLASSIFICATION
+--============================================================
+
+local function RefreshClassification(entry)
+
+    local success, player = pcall(function()
+
+        return Players:GetPlayerFromCharacter(
+            entry.Model
+        )
+
+    end)
+
+    if success and player then
+
+        entry.Player = player
+        entry.Kind = "PLAYER"
+        entry.DisplayName = player.DisplayName
+
+    else
+
+        entry.Player = nil
+        entry.Kind = "NPC"
+        entry.DisplayName = entry.Model.Name
+
+    end
+
+end
+
+--============================================================
+-- CHARACTER REGISTRATION
+-- ANY MODEL WITH A HUMANOID
+--============================================================
+
+local function RegisterHumanoid(humanoid)
+
+    if not alive or not humanoid:IsA("Humanoid") then
+        return
+    end
+
+    if not humanoid:IsDescendantOf(Workspace) then
+        return
+    end
+
+    local model = FindContainingModel(humanoid)
+
+    if not model then
+        return
+    end
+
+    local existing = Characters[model]
+
+    -- Prevent duplicate registration.
+
+    if existing then
+
+        if existing.Humanoid ~= humanoid then
+
+            HumanoidToModel[existing.Humanoid] = nil
+
+            existing.Humanoid = humanoid
+
+            HumanoidToModel[humanoid] = model
+
+        end
+
+        RefreshClassification(existing)
+        return
+
+    end
+
+    local entry = {
+        Model = model,
+        Humanoid = humanoid,
+
+        Player = nil,
+        Kind = "NPC",
+        DisplayName = model.Name
+    }
+
+    entry.Line = CreateLine(model)
+    entry.Box = CreateBox(model)
+
+    Characters[model] = entry
+    HumanoidToModel[humanoid] = model
+
+    RefreshClassification(entry)
+
+end
+
+--============================================================
+-- HUMANOID REMOVAL
+--============================================================
+
+local function HandleHumanoidRemoving(humanoid)
+
+    local model = HumanoidToModel[humanoid]
+
+    if not model then
+        model = FindContainingModel(humanoid)
+    end
+
+    if not model then
+        return
+    end
+
+    task.defer(function()
+
+        if not alive then
+            return
+        end
+
+        local entry = Characters[model]
+
+        if not entry or entry.Humanoid ~= humanoid then
+            return
+        end
+
+        if not model:IsDescendantOf(Workspace) then
+
+            RemoveModelConnections(model)
+            RemoveCharacter(model)
+            return
+
+        end
+
+        -- Check for a replacement Humanoid.
+
+        local replacement =
+            model:FindFirstChildWhichIsA("Humanoid", true)
+
+        if replacement and replacement ~= humanoid then
+
+            HumanoidToModel[humanoid] = nil
+
+            entry.Humanoid = replacement
+            HumanoidToModel[replacement] = model
+
+            RefreshClassification(entry)
+
+        else
+
+            RemoveModelConnections(model)
+            RemoveCharacter(model)
+
+        end
+
+    end)
+
+end
+
+--============================================================
+-- MODEL REMOVAL
+--============================================================
+
+local function HandleContainerRemoving(container)
+
+    task.defer(function()
+
+        if not alive then
+            return
+        end
+
+        local toRemove = {}
+
+        for model in pairs(Characters) do
+
+            if (model == container or model:IsDescendantOf(container))
+                and not model:IsDescendantOf(Workspace) then
+
+                table.insert(toRemove, model)
+
+            end
+
+        end
+
+        for _, model in ipairs(toRemove) do
+
+            RemoveModelConnections(model)
+            RemoveCharacter(model)
+
+        end
+
+    end)
+
+end
+
+--============================================================
+-- DESCENDANT EVENTS
+-- No Workspace scan per frame.
+--============================================================
+
+Connect(Workspace.DescendantAdded, function(instance)
+
+    if instance:IsA("Humanoid") then
+
+        RegisterHumanoid(instance)
+
+    elseif instance:IsA("Model") or instance:IsA("Folder") then
+
+        -- Scan only the newly added container.
+
+        for _, descendant in ipairs(instance:GetDescendants()) do
+
+            if descendant:IsA("Humanoid") then
+                RegisterHumanoid(descendant)
+            end
+
+        end
+
+    end
+
+end)
+
+Connect(Workspace.DescendantRemoving, function(instance)
+
+    if instance:IsA("Humanoid") then
+
+        HandleHumanoidRemoving(instance)
+
+    elseif instance:IsA("Model") or instance:IsA("Folder") then
+
+        HandleContainerRemoving(instance)
+
+    end
+
+end)
+
+--============================================================
+-- PLAYER CHARACTER EVENTS
+--============================================================
+
+Connect(LocalPlayer.CharacterAdded, function(character)
+
+    CachedCharacter = nil
+    CachedRoot = nil
+    CachedHead = nil
+    CachedOffset = nil
+
+    if Characters[character] then
+        RemoveModelConnections(character)
+        RemoveCharacter(character)
+    end
+
+end)
+
+Connect(LocalPlayer.CharacterRemoving, function(character)
+
+    if Characters[character] then
+        RemoveModelConnections(character)
+        RemoveCharacter(character)
+    end
+
+    CachedCharacter = nil
+    CachedRoot = nil
+    CachedHead = nil
+    CachedOffset = nil
+
+end)
+
+Connect(Players.PlayerRemoving, function(player)
+
+    local character = player.Character
+
+    if character and Characters[character] then
+        RemoveModelConnections(character)
+        RemoveCharacter(character)
+    end
+
+end)
+
+-- Player-to-character links are updated by events instead of querying
+-- Players:GetPlayerFromCharacter for every model on every render frame.
+local function TrackPlayerCharacter(player)
+    local function SetCharacter(character)
+        task.defer(function()
+            if not alive or not character then
+                return
+            end
+
+            local entry = Characters[character]
+            if entry then
+                entry.Player = player
+                entry.Kind = "PLAYER"
+                entry.DisplayName = player.DisplayName
+            end
+        end)
+    end
+
+    Connect(player.CharacterAdded, SetCharacter)
+
+    if player.Character then
+        SetCharacter(player.Character)
+    end
+end
+
+for _, player in ipairs(Players:GetPlayers()) do
+    TrackPlayerCharacter(player)
+end
+
+Connect(Players.PlayerAdded, TrackPlayerCharacter)
+
+--============================================================
+-- INITIAL DETECTION
+-- ONE-TIME STARTUP SCAN
+--============================================================
+
+for _, descendant in ipairs(Workspace:GetDescendants()) do
+
+    if descendant:IsA("Humanoid") then
+        RegisterHumanoid(descendant)
+    end
+
+end
+
+--============================================================
+-- FIXED LOCAL PLAYER LINE ORIGIN
+--============================================================
+
+local function GetFixedLocalLineOrigin()
+
+    local character = LocalPlayer.Character
+
+    if not character then
+        return nil
+    end
+
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local head = character:FindFirstChild("Head")
+
+    if not root
+        or not head
+        or not root:IsA("BasePart")
+        or not head:IsA("BasePart") then
+
+        return nil
+
+    end
+
+    if CachedCharacter ~= character
+        or CachedRoot ~= root
+        or CachedHead ~= head
+        or not CachedOffset then
+
+        CachedCharacter = character
+        CachedRoot = root
+        CachedHead = head
+
+        local headTop =
+            head.Position
+            + Vector3.new(0, head.Size.Y / 2 + 0.35, 0)
+
+        CachedOffset =
+            root.CFrame:PointToObjectSpace(headTop)
+
+    end
+
+    return root.CFrame:PointToWorldSpace(
+        CachedOffset
+    )
+
+end
+
+--============================================================
+-- TARGET PART
+-- HEAD / CHEST
+--============================================================
+
+local function GetTargetPoint(model)
+
+    if Config.TargetPart == "Head" then
+
+        local head = model:FindFirstChild("Head")
+
+        if head and head:IsA("BasePart") then
+            return head
+        end
+
+    else
+
+        local upperTorso = model:FindFirstChild("UpperTorso")
+
+        if upperTorso and upperTorso:IsA("BasePart") then
+            return upperTorso
+        end
+
+        local torso = model:FindFirstChild("Torso")
+
+        if torso and torso:IsA("BasePart") then
+            return torso
+        end
+
+    end
+
+    local root = model:FindFirstChild("HumanoidRootPart")
+
+    if root and root:IsA("BasePart") then
+        return root
+    end
+
+    return model.PrimaryPart
+
+end
+
+local function GetRootPart(model)
+
+    local root = model:FindFirstChild("HumanoidRootPart")
+
+    if root and root:IsA("BasePart") then
+        return root
+    end
+
+    return model.PrimaryPart
+end
+
+--============================================================
+-- VALID CHARACTER
+--============================================================
+
+local function IsValidCharacter(entry)
+
+    if not entry.Model:IsDescendantOf(Workspace) then
+        return false
+    end
+
+    if not entry.Humanoid
+        or not entry.Humanoid:IsDescendantOf(entry.Model)
+        or entry.Humanoid.Health <= 0 then
+
+        return false
+
+    end
+
+    return true
+end
+
+--============================================================
+-- TEAMMATE DETECTION FOR ESP COLORS
+-- Uses the same Roblox Team / TeamColor rules as aim filtering.
+--============================================================
+
+local function IsTeammate(entry)
+
+    local targetPlayer = entry.Player
+
+    if not targetPlayer or targetPlayer == LocalPlayer then
+        return false
+    end
+
+    local localTeam = LocalPlayer.Team
+    local targetTeam = targetPlayer.Team
+
+    if localTeam ~= nil and targetTeam ~= nil
+        and localTeam == targetTeam then
+
+        return true
+    end
+
+    if not LocalPlayer.Neutral
+        and not targetPlayer.Neutral
+        and LocalPlayer.TeamColor == targetPlayer.TeamColor then
+
+        return true
+    end
+
+    return false
+end
+
+local function GetESPColor(entry)
+    return IsTeammate(entry) and Colors.TeammateESP or Colors.White
+end
+
+--============================================================
+-- TARGET TEAM FILTER
+--============================================================
+
+local function IsNPCTeammate(entry)
+    local npcTeam = entry.Model:GetAttribute("Team")
+    if npcTeam == nil or not LocalPlayer.Team then
+        return false
+    end
+
+    if tostring(npcTeam) == LocalPlayer.Team.Name then
+        return true
+    end
+
+    local npcTeamColor = entry.Model:GetAttribute("TeamColor")
+    if npcTeamColor ~= nil and not LocalPlayer.Neutral then
+        return tostring(npcTeamColor) == LocalPlayer.TeamColor.Name
+    end
+
+    return false
+end
+
+local function IsSelectedTeam(entry)
+    local selection = Config.TargetTeam
+
+    if selection == "All" then
+        return true
+    end
+
+    if selection == "Enemies" then
+        if entry.Player then
+            return not IsTeammate(entry)
+        end
+
+        if IsNPCTeammate(entry) then
+            return false
+        end
+
+        -- An NPC with no matching local-team marker is considered outside
+        -- the local player's team, just like a non-teammate player.
+        return true
+    end
+
+    if typeof(selection) ~= "Instance" or not selection:IsA("Team") then
+        return false
+    end
+
+    if entry.Player then
+        local targetPlayer = entry.Player
+        if targetPlayer.Team then
+            return targetPlayer.Team == selection
+        end
+
+        return not targetPlayer.Neutral
+            and targetPlayer.TeamColor == selection.TeamColor
+    end
+
+    local npcTeam = entry.Model:GetAttribute("Team")
+    if npcTeam ~= nil and tostring(npcTeam) == selection.Name then
+        return true
+    end
+
+    local npcTeamColor = entry.Model:GetAttribute("TeamColor")
+    if npcTeamColor ~= nil then
+        local colorName = selection.TeamColor.Name
+        return tostring(npcTeamColor) == colorName
+    end
+
+    return false
+end
+
+local function IsEnemy(entry)
+    if entry.Player == LocalPlayer then
+        return false
+    end
+
+    -- An explicit player selection takes precedence over Target Team.
+    -- This allows the user to pick a specific teammate or enemy directly.
+    if Config.TargetPlayerFilterEnabled then
+        local targetPlayer = entry.Player
+        return targetPlayer ~= nil
+            and Config.TargetPlayers[targetPlayer.UserId] == true
+    end
+
+    return IsSelectedTeam(entry)
+end
+
+--============================================================
+-- GEOMETRY: CAMERA NEAR PLANE
+--============================================================
+
+local function ClipNearPlane(a, b)
+
+    local depthA = -a.Z
+    local depthB = -b.Z
+
+    local aInside = depthA >= NEAR_PLANE
+    local bInside = depthB >= NEAR_PLANE
+
+    if not aInside and not bInside then
+        return nil, nil
+    end
+
+    if aInside and bInside then
+        return a, b
+    end
+
+    local denominator = depthB - depthA
+
+    if math.abs(denominator) < 0.000001 then
+        return nil, nil
+    end
+
+    local t = (NEAR_PLANE - depthA) / denominator
+
+    local intersection = a:Lerp(b, t)
+
+    if not aInside then
+        a = intersection
+    else
+        b = intersection
+    end
+
+    return a, b
+end
+
+--============================================================
+-- GEOMETRY: SCREEN CLIPPING
+--============================================================
+
+local function ClipScreen(a, b, width, height)
+
+    local dx = b.X - a.X
+    local dy = b.Y - a.Y
+
+    local tMin = 0
+    local tMax = 1
+
+    local function Boundary(p, q)
+
+        if math.abs(p) < 0.000001 then
+            return q >= 0
+        end
+
+        local ratio = q / p
+
+        if p < 0 then
+
+            if ratio > tMax then
+                return false
+            end
+
+            tMin = math.max(tMin, ratio)
+
+        else
+
+            if ratio < tMin then
+                return false
+            end
+
+            tMax = math.min(tMax, ratio)
+
+        end
+
+        return true
+    end
+
+    if not Boundary(-dx, a.X) then return nil, nil end
+    if not Boundary(dx, width - a.X) then return nil, nil end
+
+    if not Boundary(-dy, a.Y) then return nil, nil end
+    if not Boundary(dy, height - a.Y) then return nil, nil end
+
+    if tMin > tMax then
+        return nil, nil
+    end
+
+    local delta = Vector2.new(dx, dy)
+
+    return
+        a + delta * tMin,
+        a + delta * tMax
+
+end
+
+--============================================================
+-- PROJECT 3D SEGMENT
+--============================================================
+
+local function ProjectSegment(camera, worldA, worldB)
+
+    local cameraA =
+        camera.CFrame:PointToObjectSpace(worldA)
+
+    local cameraB =
+        camera.CFrame:PointToObjectSpace(worldB)
+
+    local clippedA, clippedB = ClipNearPlane(
+        cameraA,
+        cameraB
+    )
+
+    if not clippedA or not clippedB then
+        return nil, nil
+    end
+
+    local worldA2 =
+        camera.CFrame:PointToWorldSpace(clippedA)
+
+    local worldB2 =
+        camera.CFrame:PointToWorldSpace(clippedB)
+
+    local screenA =
+        camera:WorldToViewportPoint(worldA2)
+
+    local screenB =
+        camera:WorldToViewportPoint(worldB2)
+
+    return ClipScreen(
+        Vector2.new(screenA.X, screenA.Y),
+        Vector2.new(screenB.X, screenB.Y),
+        camera.ViewportSize.X,
+        camera.ViewportSize.Y
+    )
+
+end
+
+--============================================================
+-- DRAW LINE
+--============================================================
+
+local function DrawLine(visual, a, b)
+
+    if not a or not b then
+
+        visual.Outline.Visible = false
+        visual.Inner.Visible = false
+
+        return
+
+    end
+
+    local delta = b - a
+    local length = delta.Magnitude
+
+    if length < 0.5 then
+
+        visual.Outline.Visible = false
+        visual.Inner.Visible = false
+
+        return
+
+    end
+
+    local midpoint = (a + b) / 2
+
+    local angle = math.deg(
+        math.atan2(delta.Y, delta.X)
+    )
+
+    local function SetLine(frame, thickness)
+
+        frame.AnchorPoint = Vector2.new(0.5, 0.5)
+
+        frame.Position = UDim2.fromOffset(
+            midpoint.X,
+            midpoint.Y
+        )
+
+        frame.Size = UDim2.fromOffset(
+            length,
+            thickness
+        )
+
+        frame.Rotation = angle
+        frame.Visible = true
+
+    end
+
+    SetLine(
+        visual.Outline,
+        Config.LineThickness + 2
+    )
+
+    SetLine(
+        visual.Inner,
+        Config.LineThickness
+    )
+
+end
+
+--============================================================
+-- MODEL BOUNDING BOX
+--============================================================
+
+local BOX_EDGES = {
+    {1, 2}, {1, 3}, {1, 5},
+    {2, 4}, {2, 6},
+    {3, 4}, {3, 7},
+    {4, 8},
+    {5, 6}, {5, 7},
+    {6, 8},
+    {7, 8}
+}
+
+local function GetBoundingCorners(model)
+
+    local success, boxCFrame, boxSize = pcall(function()
+        return model:GetBoundingBox()
+    end)
+
+    if not success or not boxCFrame or not boxSize then
+        return nil
+    end
+
+    if boxSize.X <= 0
+        or boxSize.Y <= 0
+        or boxSize.Z <= 0 then
+
+        return nil
+
+    end
+
+    local half = boxSize / 2
+    local corners = {}
+
+    for i = 0, 7 do
+
+        local sx = bit32.band(i, 1) == 0 and -1 or 1
+        local sy = bit32.band(i, 2) == 0 and -1 or 1
+        local sz = bit32.band(i, 4) == 0 and -1 or 1
+
+        corners[i + 1] =
+            boxCFrame:PointToWorldSpace(
+                Vector3.new(
+                    sx * half.X,
+                    sy * half.Y,
+                    sz * half.Z
+                )
+            )
+
+    end
+
+    return corners
+
+end
+
+--============================================================
+-- PROJECT MODEL BOX
+--============================================================
+
+local function GetScreenBoundingBox(camera, model)
+
+    local corners = GetBoundingCorners(model)
+
+    if not corners then
+        return nil
+    end
+
+    local cameraCorners = {}
+    local points = {}
+
+    local function AddPoint(cameraPoint)
+
+        local worldPoint =
+            camera.CFrame:PointToWorldSpace(cameraPoint)
+
+        local screen =
+            camera:WorldToViewportPoint(worldPoint)
+
+        if screen.X == screen.X
+            and screen.Y == screen.Y
+            and math.abs(screen.X) < 10000000
+            and math.abs(screen.Y) < 10000000 then
+
+            points[#points + 1] =
+                Vector2.new(screen.X, screen.Y)
+
+        end
+
+    end
+
+    for i, worldPoint in ipairs(corners) do
+
+        local point =
+            camera.CFrame:PointToObjectSpace(worldPoint)
+
+        cameraCorners[i] = point
+
+        if -point.Z >= NEAR_PLANE then
+            AddPoint(point)
+        end
+
+    end
+
+    for _, edge in ipairs(BOX_EDGES) do
+
+        local a = cameraCorners[edge[1]]
+        local b = cameraCorners[edge[2]]
+
+        local clippedA, clippedB =
+            ClipNearPlane(a, b)
+
+        if clippedA and clippedB then
+            AddPoint(clippedA)
+            AddPoint(clippedB)
+        end
+
+    end
+
+    if #points == 0 then
+        return nil
+    end
+
+    local minX = math.huge
+    local minY = math.huge
+
+    local maxX = -math.huge
+    local maxY = -math.huge
+
+    for _, point in ipairs(points) do
+
+        minX = math.min(minX, point.X)
+        minY = math.min(minY, point.Y)
+
+        maxX = math.max(maxX, point.X)
+        maxY = math.max(maxY, point.Y)
+
+    end
+
+    local viewport = camera.ViewportSize
+
+    minX = math.clamp(minX, 0, viewport.X)
+    minY = math.clamp(minY, 0, viewport.Y)
+
+    maxX = math.clamp(maxX, 0, viewport.X)
+    maxY = math.clamp(maxY, 0, viewport.Y)
+
+    if maxX <= minX or maxY <= minY then
+        return nil
+    end
+
+    return minX, minY, maxX, maxY
+
+end
+
+--============================================================
+-- DRAW BOX
+--============================================================
+
+local function DrawBox(visual, minX, minY, maxX, maxY)
+
+    if not minX then
+
+        HideRectangleLayer(visual.Outline)
+        HideRectangleLayer(visual.Inner)
+
+        visual.Health.Visible = false
+
+        return
+
+    end
+
+    local width = maxX - minX
+    local height = maxY - minY
+
+    SetRectangleLayer(
+        visual.Outline,
+        minX,
+        minY,
+        width,
+        height,
+        Config.BoxThickness + 2
+    )
+
+    SetRectangleLayer(
+        visual.Inner,
+        minX + 1,
+        minY + 1,
+        width - 2,
+        height - 2,
+        Config.BoxThickness
+    )
+
+end
+
+--============================================================
+-- UPDATE ESP LINES
+--============================================================
+
+local function UpdateLines(camera)
+
+    local localOrigin = GetFixedLocalLineOrigin()
+
+    for model, entry in pairs(Characters) do
+
+        local visual = entry.Line
+
+        if not Config.ESP
+            or not Config.Lines
+            or not localOrigin
+            or model == LocalPlayer.Character
+            or not IsValidCharacter(entry) then
+
+            visual.Outline.Visible = false
+            visual.Inner.Visible = false
+
+            continue
+
+        end
+
+        local target = GetTargetPoint(model)
+
+        if not target or not target:IsA("BasePart") then
+
+            visual.Outline.Visible = false
+            visual.Inner.Visible = false
+
+            continue
+
+        end
+
+        local a, b = ProjectSegment(
+            camera,
+            localOrigin,
+            target.Position
+        )
+
+        visual.Inner.BackgroundColor3 = GetESPColor(entry)
+        DrawLine(visual, a, b)
+
+    end
+
+end
+
+--============================================================
+-- UPDATE BOXES AND HEALTH
+--============================================================
+
+local function UpdateBoxes(camera)
+
+    for model, entry in pairs(Characters) do
+
+        local visual = entry.Box
+
+        if not Config.ESP
+            or model == LocalPlayer.Character
+            or not IsValidCharacter(entry)
+            or (not Config.Boxes and not Config.Health) then
+
+            HideRectangleLayer(visual.Outline)
+            HideRectangleLayer(visual.Inner)
+
+            visual.Health.Visible = false
+
+            continue
+
+        end
+
+        local minX, minY, maxX, maxY =
+            GetScreenBoundingBox(camera, model)
+
+        local espColor = GetESPColor(entry)
+        SetRectangleLayerColor(visual.Inner, espColor)
+        visual.Health.TextColor3 = espColor
+
+        if Config.Boxes then
+
+            DrawBox(
+                visual,
+                minX,
+                minY,
+                maxX,
+                maxY
+            )
+
+        else
+
+            HideRectangleLayer(visual.Outline)
+            HideRectangleLayer(visual.Inner)
+
+        end
+
+        if Config.Health and minX then
+
+            visual.Health.Text = string.format(
+                "%s | %s | HP %d/%d",
+                entry.Kind,
+                entry.DisplayName,
+                math.floor(entry.Humanoid.Health),
+                math.floor(entry.Humanoid.MaxHealth)
+            )
+
+            visual.Health.Position = UDim2.fromOffset(
+                minX,
+                math.max(0, minY - 21)
+            )
+
+            visual.Health.Size = UDim2.fromOffset(
+                maxX - minX,
+                18
+            )
+
+            visual.Health.Visible = true
+
+        else
+
+            visual.Health.Visible = false
+
+        end
+
+    end
+
+end
+
+--============================================================
+-- TARGET CANDIDATES
+-- Sorted by distance, filtered by the selected target-team mode.
+--============================================================
+
+local function GetTargetCandidates()
+
+    local character = LocalPlayer.Character
+
+    if not character then
+        return {}
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = GetRootPart(character)
+
+    if not humanoid or humanoid.Health <= 0 or not root then
+        return {}
+    end
+
+    local candidates = {}
+    local maxDistance = Config.Range
+    local maxDistanceSquared = maxDistance > 0
+        and maxDistance * maxDistance
+        or nil
+
+    for model, entry in pairs(Characters) do
+
+        if model == character
+            or not IsValidCharacter(entry)
+            or not IsEnemy(entry) then
+            continue
+        end
+
+        local targetRoot = GetRootPart(model)
+        local targetPart = GetTargetPoint(model)
+
+        if not targetRoot or not targetPart then
+            continue
+        end
+
+        local offset = targetRoot.Position - root.Position
+        local distanceSquared = offset:Dot(offset)
+
+        -- Range = 0 means unlimited. Positive values have no code-imposed cap.
+        if not maxDistanceSquared or distanceSquared <= maxDistanceSquared then
+            candidates[#candidates + 1] = {
+                Model = model,
+                Entry = entry,
+                Part = targetPart,
+                DistanceSquared = distanceSquared
+            }
+        end
+
+    end
+
+    table.sort(candidates, function(a, b)
+        if a.DistanceSquared == b.DistanceSquared then
+            return a.Model:GetFullName() < b.Model:GetFullName()
+        end
+        return a.DistanceSquared < b.DistanceSquared
+    end)
+
+    return candidates
+
+end
+
+--============================================================
+-- FIND ACTIVE TARGET
+-- A manually selected target stays selected until invalid,
+-- eliminated, friendly, or outside the selected range.
+--============================================================
+
+local function FindNearestTarget()
+
+    local candidates = GetTargetCandidates()
+
+    if #candidates == 0 then
+        ManualTargetModel = nil
+        return nil, nil, nil
+    end
+
+    if ManualTargetModel then
+        for _, candidate in ipairs(candidates) do
+            if candidate.Model == ManualTargetModel then
+                return candidate.Part,
+                    math.sqrt(candidate.DistanceSquared),
+                    candidate.Model
+            end
+        end
+
+        -- The chosen target is no longer valid; return to nearest-target mode.
+        ManualTargetModel = nil
+    end
+
+    local nearest = candidates[1]
+
+    return nearest.Part,
+        math.sqrt(nearest.DistanceSquared),
+        nearest.Model
+
+end
+
+--============================================================
+-- E KEY: CYCLE TO THE NEXT TARGET MATCHING THE TEAM SELECTION
+-- Candidate order is nearest to farthest, wrapping at the end.
+--============================================================
+
+CycleAimTarget = function()
+
+    local candidates = GetTargetCandidates()
+
+    if #candidates == 0 then
+        ManualTargetModel = nil
+        CachedAimTargetPart = nil
+        CachedAimTargetModel = nil
+        ActiveAimTarget = nil
+        ActiveAimUsesBackSpeed = false
+        TargetSelectionChanged = true
+        print("[ARENA] No valid enemy target available.")
+        return
+    end
+
+    local currentModel = ManualTargetModel or CachedAimTargetModel
+    local currentIndex = 0
+
+    if currentModel then
+        for index, candidate in ipairs(candidates) do
+            if candidate.Model == currentModel then
+                currentIndex = index
+                break
+            end
+        end
+    end
+
+    local nextIndex = (currentIndex % #candidates) + 1
+    local selected = candidates[nextIndex]
+
+    ManualTargetModel = selected.Model
+    CachedAimTargetPart = nil
+    CachedAimTargetModel = nil
+    ActiveAimTarget = nil
+    ActiveAimUsesBackSpeed = false
+    TargetScanAccumulator = TARGET_SCAN_INTERVAL
+    TargetSelectionChanged = true
+
+    local targetName = selected.Entry.DisplayName or selected.Model.Name
+    print(string.format(
+        "[ARENA] Target selected: %s (%d/%d)",
+        tostring(targetName),
+        nextIndex,
+        #candidates
+    ))
+
+end
+
+--============================================================
+-- AIM ASSIST UPDATE
+--============================================================
+
+local function UpdateAimAssist(camera, deltaTime)
+
+    if not Config.AimAssist then
+        ActiveAimTarget = nil
+        ActiveAimUsesBackSpeed = false
+        CachedAimTargetPart = nil
+        CachedAimTargetModel = nil
+        TargetScanAccumulator = TARGET_SCAN_INTERVAL
+        TargetSelectionChanged = false
+        return
+    end
+
+    -- Recalculate immediately after E/button changes; otherwise scan at 20 Hz.
+    if TargetSelectionChanged then
+        CachedAimTargetPart = nil
+        CachedAimTargetModel = nil
+        ActiveAimTarget = nil
+        ActiveAimUsesBackSpeed = false
+        TargetScanAccumulator = TARGET_SCAN_INTERVAL
+        TargetSelectionChanged = false
+    end
+
+    TargetScanAccumulator += math.max(deltaTime, 0)
+
+    local targetWasRemoved = CachedAimTargetPart
+        and not CachedAimTargetPart:IsDescendantOf(Workspace)
+
+    if TargetScanAccumulator >= TARGET_SCAN_INTERVAL or targetWasRemoved then
+        TargetScanAccumulator = 0
+
+        local nextTargetPart, _, nextTargetModel = FindNearestTarget()
+
+        if nextTargetPart ~= CachedAimTargetPart
+            or nextTargetModel ~= CachedAimTargetModel then
+
+            CachedAimTargetPart = nextTargetPart
+            CachedAimTargetModel = nextTargetModel
+            ActiveAimTarget = nil
+            ActiveAimUsesBackSpeed = false
+        end
+    end
+
+    local targetPart = CachedAimTargetPart
+
+    if not targetPart or not targetPart.Parent then
+        CachedAimTargetModel = nil
+        ActiveAimTarget = nil
+        ActiveAimUsesBackSpeed = false
+        return
+    end
+
+    local origin = camera.CFrame.Position
+    local destination = targetPart.Position
+    local direction = destination - origin
+
+    if direction.Magnitude < 0.01 then
+        ActiveAimTarget = nil
+        ActiveAimUsesBackSpeed = false
+        return
+    end
+
+    local desiredCamera = CFrame.lookAt(
+        origin,
+        destination
+    )
+
+    -- Decide once per acquired target so the two sliders never compete.
+    if ActiveAimTarget ~= targetPart then
+
+        local dot = math.clamp(
+            camera.CFrame.LookVector:Dot(direction.Unit),
+            -1,
+            1
+        )
+
+        local requiredAngle = math.deg(math.acos(dot))
+
+        ActiveAimTarget = targetPart
+        ActiveAimUsesBackSpeed = requiredAngle > BACK_TURN_ANGLE
+
+    end
+
+    local selectedSpeed = ActiveAimUsesBackSpeed
+        and Config.AimBackSpeed
+        or Config.AimSpeed
+
+    local speed = math.clamp(
+        selectedSpeed,
+        AIM_MIN_SPEED,
+        AIM_MAX_SPEED
+    )
+
+    local alpha
+
+    if speed >= 100 then
+        alpha = 1
+    else
+        local remaining = 1 - speed / 100
+        alpha = 1 - math.pow(
+            remaining,
+            math.max(deltaTime, 0) * 60
+        )
+    end
+
+    camera.CFrame = camera.CFrame:Lerp(
+        desiredCamera,
+        alpha
+    )
+
+end
+
+--============================================================
+-- AUTO FIRE
+-- Tries a real virtual left-button click first (available only in
+-- elevated Studio/plugin contexts), then falls back to Tool:Activate().
+-- Fires at most 10 times per second and only with clear line of sight.
+--============================================================
+
+local AUTO_FIRE_CLICK_HOLD = 0.03
+
+local AutoFireRaycastParams = RaycastParams.new()
+AutoFireRaycastParams.FilterType = Enum.RaycastFilterType.Exclude
+AutoFireRaycastParams.IgnoreWater = true
+
+local function HasClearLineOfSight(camera, targetModel, targetPart)
+
+    local character = LocalPlayer.Character
+    if not character or not targetModel or not targetPart then
+        return false
+    end
+
+    if not targetModel:IsDescendantOf(Workspace)
+        or not targetPart:IsDescendantOf(targetModel) then
+        return false
+    end
+
+    local origin = camera.CFrame.Position
+    local direction = targetPart.Position - origin
+
+    if direction.Magnitude <= 0.01 then
+        return false
+    end
+
+    -- Ignore the local character and the target model. Any other hit
+    -- between the camera and target is treated as an obstruction.
+    AutoFireRaycastParams.FilterDescendantsInstances = {
+        character,
+        targetModel
+    }
+
+    local obstruction = Workspace:Raycast(
+        origin,
+        direction,
+        AutoFireRaycastParams
+    )
+
+    return obstruction == nil
+
+end
+
+-- Uses the same VirtualInputManager call as the supplied click helper.
+-- In a normal LocalScript this commonly fails its security permission;
+-- the caller then uses the Tool fallback below.
+local function TryVirtualMouseClick()
+
+    local mousePosition = UserInputService:GetMouseLocation()
+
+    local serviceOk, virtualInputManager = pcall(function()
+        return game:GetService("VirtualInputManager")
+    end)
+
+    if not serviceOk or not virtualInputManager then
+        return false
+    end
+
+    local pressOk = pcall(function()
+        virtualInputManager:SendMouseButtonEvent(
+            mousePosition.X,
+            mousePosition.Y,
+            0,
+            true,
+            game,
+            0
+        )
+    end)
+
+    if not pressOk then
+        return false
+    end
+
+    task.wait(AUTO_FIRE_CLICK_HOLD)
+
+    -- Always attempt the release after a successful press.
+    local releaseOk = pcall(function()
+        virtualInputManager:SendMouseButtonEvent(
+            mousePosition.X,
+            mousePosition.Y,
+            0,
+            false,
+            game,
+            0
+        )
+    end)
+
+    if not releaseOk then
+        -- Retry once so a failed release is less likely to leave the
+        -- mouse button held down in an elevated execution context.
+        pcall(function()
+            virtualInputManager:SendMouseButtonEvent(
+                mousePosition.X,
+                mousePosition.Y,
+                0,
+                false,
+                game,
+                0
+            )
+        end)
+    end
+
+    -- The press was accepted, so do not also activate the Tool and
+    -- accidentally produce two shots for one Auto Fire interval.
+    return true
+
+end
+
+local function ActivateEquippedTool(equippedTool, character)
+
+    if not equippedTool
+        or not character
+        or equippedTool.Parent ~= character
+        or not equippedTool.Enabled then
+        return false
+    end
+
+    local activated = pcall(function()
+        equippedTool:Activate()
+    end)
+
+    if not activated then
+        return false
+    end
+
+    task.wait(AUTO_FIRE_CLICK_HOLD)
+
+    if equippedTool.Parent == character then
+        pcall(function()
+            equippedTool:Deactivate()
+        end)
+    end
+
+    return true
+
+end
+
+local function UpdateAutoFire(camera, deltaTime)
+
+    -- Auto Fire follows the current Aim Assist target so it does not
+    -- click independently of the selected target.
+    if not Config.AutoFire or not Config.AimAssist then
+        AutoFireAccumulator = 0
+        return
+    end
+
+    if AutoFireBusy or UserInputService:GetFocusedTextBox() then
+        return
+    end
+
+    local targetPart = CachedAimTargetPart
+    local targetModel = CachedAimTargetModel
+    local entry = targetModel and Characters[targetModel]
+
+    if not targetPart
+        or not targetModel
+        or not entry
+        or not IsValidCharacter(entry)
+        or not IsEnemy(entry) then
+
+        AutoFireAccumulator = 0
+        return
+
+    end
+
+    if not HasClearLineOfSight(camera, targetModel, targetPart) then
+        AutoFireAccumulator = 0
+        return
+    end
+
+    local character = LocalPlayer.Character
+    local equippedTool = character
+        and character:FindFirstChildOfClass("Tool")
+
+    if not equippedTool or not equippedTool.Enabled then
+        AutoFireAccumulator = 0
+        return
+    end
+
+    AutoFireAccumulator = math.min(
+        AutoFireAccumulator + math.max(deltaTime, 0),
+        AUTO_FIRE_INTERVAL
+    )
+
+    if AutoFireAccumulator < AUTO_FIRE_INTERVAL then
+        return
+    end
+
+    AutoFireAccumulator = 0
+    AutoFireBusy = true
+
+    -- Run the 30 ms press/release away from RenderStep so the render loop
+    -- never yields or stalls while the mouse button is held.
+    task.spawn(function()
+
+        local completed, errorMessage = pcall(function()
+
+            if not alive or not Config.AutoFire or not Config.AimAssist then
+                return
+            end
+
+            -- First try the exact mouse-click method supplied by the user.
+            -- If Roblox rejects VirtualInputManager permissions, fall back
+            -- to the equipped Tool's standard activation event.
+            local clickedVirtually = TryVirtualMouseClick()
+
+            if not clickedVirtually then
+                ActivateEquippedTool(equippedTool, character)
+            end
+
+        end)
+
+        AutoFireBusy = false
+
+        if not completed then
+            warn("[ARENA] Auto Fire error:", errorMessage)
+        end
+
+    end)
+
+end
+
+--============================================================
+-- MAIN RENDER LOOP
+--============================================================
+
+local espUpdateAccumulator = 0
+
+RunService:BindToRenderStep(
+    RENDER_NAME,
+    Enum.RenderPriority.Camera.Value + 1,
+    function(deltaTime)
+
+        if not alive then
+            return
+        end
+
+        local camera = Workspace.CurrentCamera
+        if not camera then
+            return
+        end
+
+        -- ESP is updated 30 times per second; aim smoothing remains frame-by-frame.
+        espUpdateAccumulator += deltaTime
+        if espUpdateAccumulator >= ESP_UPDATE_INTERVAL then
+            espUpdateAccumulator %= ESP_UPDATE_INTERVAL
+            UpdateLines(camera)
+            UpdateBoxes(camera)
+        end
+
+        UpdateAimAssist(camera, deltaTime)
+        UpdateAutoFire(camera, deltaTime)
+
+    end
+)
+
+--============================================================
+-- SCRIPT DESTRUCTION
+--============================================================
+
+if script then
+    Connect(script.Destroying, Cleanup)
+end
+
+--============================================================
+-- INITIAL ANIMATION
+--============================================================
+
+TweenTo(WindowScale, 0.25, {
+    Scale = 1
+})
+
+print("[ARENA DEBUG MENU v29.0] Loaded.")
+print("[ARENA] Automatic Humanoid detection enabled.")
+print("[ARENA] Aim Speed:", Config.AimSpeed .. "%")
+print("[ARENA] Auto Fire:", Config.AutoFire and "ON" or "OFF", "(10/s maximum)")
+print("[ARENA] Player filter:", Config.TargetPlayerFilterEnabled and "SELECTED PLAYERS" or "ALL PLAYERS")
+print("[ARENA] Back Turn Threshold:", BACK_TURN_ANGLE .. " degrees")
+print("[ARENA] Back Turn Speed:", Config.AimBackSpeed .. "%")
+print("[ARENA] Target scan interval:", TARGET_SCAN_INTERVAL .. "s")
+print("[ARENA] Target range:", Config.Range == 0 and "UNLIMITED" or tostring(Config.Range) .. " studs")
+]=====]
+}
