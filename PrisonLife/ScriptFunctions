@@ -41,6 +41,176 @@ local Config = {
     TargetPart = "Head"
 }
 
+
+--============================================================
+-- MAP MANIPULATION FUNCTIONS
+-- These controls are local-client changes. ON destroys the selected
+-- Workspace folder locally; OFF restores a cached clone of its contents.
+--============================================================
+
+local MapFolderStates = {
+    Doors = {
+        FolderName = "Doors",
+        Snapshot = nil,
+        Parent = nil,
+        Destroyed = false
+    },
+
+    Fences = {
+        FolderName = "Prison_Fences",
+        Snapshot = nil,
+        Parent = nil,
+        Destroyed = false
+    }
+}
+
+local function SetMapFolderDestroyed(stateKey, destroyed)
+    local state = MapFolderStates[stateKey]
+
+    if not state then
+        warn("[PRISON LIFE] Unknown map folder state:", tostring(stateKey))
+        return false
+    end
+
+    destroyed = destroyed == true
+
+    local currentFolder = Workspace:FindFirstChild(state.FolderName)
+
+    if destroyed then
+        if state.Destroyed then
+            return true
+        end
+
+        if not currentFolder then
+            warn("[PRISON LIFE] Cannot destroy Workspace." .. state.FolderName .. ": folder not found.")
+            return false
+        end
+
+        if not currentFolder:IsA("Folder") then
+            warn("[PRISON LIFE] Workspace." .. state.FolderName .. " is not a Folder.")
+            return false
+        end
+
+        if not currentFolder.Archivable then
+            warn("[PRISON LIFE] Cannot cache Workspace." .. state.FolderName .. ": Archivable is disabled.")
+            return false
+        end
+
+        for _, descendant in ipairs(currentFolder:GetDescendants()) do
+            if not descendant.Archivable then
+                warn(
+                    "[PRISON LIFE] Cannot cache Workspace."
+                        .. state.FolderName
+                        .. ": a descendant has Archivable disabled."
+                )
+                return false
+            end
+        end
+
+        local cloneOk, snapshot = pcall(function()
+            return currentFolder:Clone()
+        end)
+
+        if not cloneOk or not snapshot then
+            warn("[PRISON LIFE] Failed to cache Workspace." .. state.FolderName .. ":", snapshot)
+            return false
+        end
+
+        state.Parent = currentFolder.Parent
+        state.Snapshot = snapshot
+
+        local destroyOk, destroyError = pcall(function()
+            currentFolder:Destroy()
+        end)
+
+        if not destroyOk then
+            snapshot:Destroy()
+            state.Snapshot = nil
+            state.Parent = nil
+            warn("[PRISON LIFE] Failed to destroy Workspace." .. state.FolderName .. ":", destroyError)
+            return false
+        end
+
+        state.Destroyed = true
+        print("[PRISON LIFE] Workspace." .. state.FolderName .. " destroyed locally.")
+        return true
+    end
+
+    if not state.Destroyed then
+        return currentFolder ~= nil
+    end
+
+    if currentFolder then
+        warn(
+            "[PRISON LIFE] Cannot restore Workspace."
+                .. state.FolderName
+                .. ": another instance with that name already exists."
+        )
+        return false
+    end
+
+    if not state.Snapshot then
+        warn("[PRISON LIFE] No cached copy exists for Workspace." .. state.FolderName .. ".")
+        return false
+    end
+
+    local cloneOk, restoredFolder = pcall(function()
+        return state.Snapshot:Clone()
+    end)
+
+    if not cloneOk or not restoredFolder then
+        warn("[PRISON LIFE] Failed to recompose Workspace." .. state.FolderName .. ":", restoredFolder)
+        return false
+    end
+
+    local restoreParent = state.Parent
+    if not restoreParent or not restoreParent.Parent then
+        restoreParent = Workspace
+    end
+
+    local parentOk, parentError = pcall(function()
+        restoredFolder.Parent = restoreParent
+    end)
+
+    if not parentOk then
+        restoredFolder:Destroy()
+        warn("[PRISON LIFE] Failed to recompose Workspace." .. state.FolderName .. ":", parentError)
+        return false
+    end
+
+    state.Destroyed = false
+    print("[PRISON LIFE] Workspace." .. state.FolderName .. " recomposed locally.")
+    return true
+end
+
+-- UI integration API:
+-- SetDoorsDestroyed(true) destroys Workspace.Doors; false restores it.
+-- SetFencesDestroyed(true) destroys Workspace.Prison_Fences; false restores it.
+
+local function SetDoorsDestroyed(destroyed)
+    return SetMapFolderDestroyed("Doors", destroyed)
+end
+
+local function SetFencesDestroyed(destroyed)
+    return SetMapFolderDestroyed("Fences", destroyed)
+end
+
+local function GetDoorsDestroyed()
+    return MapFolderStates.Doors.Destroyed
+end
+
+local function GetFencesDestroyed()
+    return MapFolderStates.Fences.Destroyed
+end
+
+local function RestoreMapFolders()
+    for stateKey, state in pairs(MapFolderStates) do
+        if state.Destroyed then
+            SetMapFolderDestroyed(stateKey, false)
+        end
+    end
+end
+
 local NEAR_PLANE = 0.5
 local RENDER_NAME = "PrisonLifeEdition"
 
@@ -391,6 +561,10 @@ local function Cleanup()
     end
 
     table.clear(HumanoidToModel)
+
+    -- Restore map folders before the script shuts down.
+
+    RestoreMapFolders()
 
     -- Remove interfaces.
 
