@@ -3,7 +3,7 @@
 -- Wave entry point. Fetches the two local-client source components from this
 -- repository, then compiles their ordered source segments as one Luau chunk.
 
-local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/"
+local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/"
 
 local EDITION_NAME = "Prison Life Edition"
 local SOURCE_PREFIX = "[" .. EDITION_NAME .. "]"
