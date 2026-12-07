@@ -1,7 +1,14 @@
-local PLACE_ID = 155615604
+local PLACE_SCRIPTS = {
+    [155615604] = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/Assembling",
 
-if game.PlaceId == PLACE_ID then
-    loadstring(game:HttpGet(
-        "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/Assembling"
-    ))()
+    [142823291] = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/AnotherGame/Script",
+
+    [606849621] = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/AnotherPlace/Script",
+}
+
+local PLACE_ID = game.PlaceId
+local SCRIPT_URL = PLACE_SCRIPTS[PLACE_ID]
+
+if SCRIPT_URL then
+    loadstring(game:HttpGet(SCRIPT_URL))()
 end
