@@ -4232,7 +4232,15 @@ local function UpdateAimAssist(camera, deltaTime)
 
     end
 
-    local selectedSpeed = ActiveAimUsesBackSpeed
+    local currentDot = math.clamp(
+        camera.CFrame.LookVector:Dot(direction.Unit),
+        -1,
+        1
+    )
+    local currentTurnAngle = math.deg(math.acos(currentDot))
+
+    -- Return to normal Aim Speed once the remaining turn is under 10 degrees.
+    local selectedSpeed = ActiveAimUsesBackSpeed and currentTurnAngle >= 10
         and Config.AimBackSpeed
         or Config.AimSpeed
 
