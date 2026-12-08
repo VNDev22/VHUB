@@ -1826,8 +1826,13 @@ Footer.Parent = Content
 
 --============================================================
 -- MAP MANIPULATION PAGE CONTENT
+-- Integration contract from ScriptFunctions:
+--   SetDoorsDestroyed / GetDoorsDestroyed
+--   SetFencesDestroyed / GetFencesDestroyed
+-- These functions operate on local Workspace folders and restore
+-- cached clones when disabled. Cleanup also calls RestoreMapFolders.
 
-CreateSectionLabel(1, "Map manipulation", MapScroll)
+CreateSectionLabel(1, "Local map folders", MapScroll)
 
 local DoorsToggle
 DoorsToggle = CreateToggle(
@@ -1836,7 +1841,7 @@ DoorsToggle = CreateToggle(
     GetDoorsDestroyed(),
     function(enabled)
         if not SetDoorsDestroyed(enabled) then
-            DoorsToggle.SetState(not enabled, false)
+            DoorsToggle.SetState(GetDoorsDestroyed(), false)
         end
     end,
     MapScroll
@@ -1845,15 +1850,55 @@ DoorsToggle = CreateToggle(
 local FencesToggle
 FencesToggle = CreateToggle(
     3,
-    "FENCES",
+    "PRISON FENCES",
     GetFencesDestroyed(),
     function(enabled)
         if not SetFencesDestroyed(enabled) then
-            FencesToggle.SetState(not enabled, false)
+            FencesToggle.SetState(GetFencesDestroyed(), false)
         end
     end,
     MapScroll
 )
+
+local MapInfoCard = Instance.new("Frame")
+MapInfoCard.Name = "LocalMapInfo"
+MapInfoCard.Size = UDim2.new(1, 0, 0, 94)
+MapInfoCard.BackgroundColor3 = Colors.Row
+MapInfoCard.BorderSizePixel = 0
+MapInfoCard.LayoutOrder = 4
+MapInfoCard.Parent = MapScroll
+
+Instance.new("UICorner", MapInfoCard).CornerRadius = UDim.new(0, 9)
+
+local MapInfoStroke = Instance.new("UIStroke")
+MapInfoStroke.Color = Colors.Border
+MapInfoStroke.Transparency = 0.55
+MapInfoStroke.Thickness = 1
+MapInfoStroke.Parent = MapInfoCard
+
+local MapInfoTitle = Instance.new("TextLabel")
+MapInfoTitle.BackgroundTransparency = 1
+MapInfoTitle.Position = UDim2.fromOffset(12, 10)
+MapInfoTitle.Size = UDim2.new(1, -24, 0, 16)
+MapInfoTitle.Font = Enum.Font.GothamBold
+MapInfoTitle.Text = "LOCAL CLIENT CHANGES"
+MapInfoTitle.TextColor3 = Colors.White
+MapInfoTitle.TextSize = 9
+MapInfoTitle.TextXAlignment = Enum.TextXAlignment.Left
+MapInfoTitle.Parent = MapInfoCard
+
+local MapInfoText = Instance.new("TextLabel")
+MapInfoText.BackgroundTransparency = 1
+MapInfoText.Position = UDim2.fromOffset(12, 30)
+MapInfoText.Size = UDim2.new(1, -24, 0, 54)
+MapInfoText.Font = Enum.Font.Gotham
+MapInfoText.Text = "ON removes the selected Workspace folder locally and caches a clone. OFF restores that copy. Both folders are also restored during script cleanup. The folder and all descendants must be Archivable."
+MapInfoText.TextColor3 = Colors.Muted
+MapInfoText.TextSize = 9
+MapInfoText.TextWrapped = true
+MapInfoText.TextXAlignment = Enum.TextXAlignment.Left
+MapInfoText.TextYAlignment = Enum.TextYAlignment.Top
+MapInfoText.Parent = MapInfoCard
 
 --============================================================
 -- INFO PAGE CONTENT
