@@ -1,7 +1,6 @@
 -- Prison Life Edition / Assembling
--- Keep the UI and runtime from the same ScriptFunctions revision.
--- UiTemplates is intentionally not substituted here: its current UI body
--- diverges from the embedded UI and can break runtime/UI compatibility.
+-- ScriptFunctions provides the shared state and runtime.
+-- UiTemplates provides the UI construction segment, compiled in that same scope.
 
 local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/"
 local EDITION_NAME = "Prison Life Edition"
@@ -26,49 +25,93 @@ local function findUniqueMarker(source, marker, description)
     local first = string.find(source, marker, 1, true)
 
     if not first then
-        error(SOURCE_PREFIX .. " Could not find " .. description .. " in ScriptFunctions.", 0)
+        error(SOURCE_PREFIX .. " Could not find " .. description .. ".", 0)
     end
 
     if string.find(source, marker, first + #marker, true) then
-        error(SOURCE_PREFIX .. " Found multiple " .. description .. " markers in ScriptFunctions.", 0)
+        error(SOURCE_PREFIX .. " Found multiple " .. description .. " markers.", 0)
     end
 
     return first
 end
 
 local scriptFunctionsSource = fetchSource("ScriptFunctions")
+local uiModuleSource = fetchSource("UiTemplates")
 
--- Use the UI block shipped with the same file as the runtime. This preserves
--- shared locals and avoids mixing two UI revisions with different layouts.
+-- UiTemplates is a module that returns source text, not an executable UI
+-- module. Its returned segment shares ScriptFunctions' locals when assembled.
+local uiModuleChunk, uiModuleCompileError = loadstring(
+    uiModuleSource,
+    "@PrisonLife/UiTemplates"
+)
+
+if not uiModuleChunk then
+    error(SOURCE_PREFIX .. " UiTemplates compile error: " .. tostring(uiModuleCompileError), 0)
+end
+
+local uiOk, uiSource = pcall(uiModuleChunk)
+
+if not uiOk then
+    error(SOURCE_PREFIX .. " UiTemplates loading error: " .. tostring(uiSource), 0)
+end
+
+if type(uiSource) ~= "string" or uiSource == "" then
+    error(SOURCE_PREFIX .. " UiTemplates did not return source text.", 0)
+end
+
 local uiStart = findUniqueMarker(
     scriptFunctionsSource,
     UI_START_MARKER,
-    "UI start"
+    "UI start in ScriptFunctions"
 )
 
 local runtimeStart = findUniqueMarker(
     scriptFunctionsSource,
     RUNTIME_START_MARKER,
-    "runtime start"
+    "runtime start in ScriptFunctions"
 )
 
 if runtimeStart <= uiStart then
     error(SOURCE_PREFIX .. " ScriptFunctions has an invalid UI/runtime section order.", 0)
 end
 
-local prelude = scriptFunctionsSource:sub(1, uiStart - 1)
-local uiSource = scriptFunctionsSource:sub(uiStart, runtimeStart - 1)
-local runtime = scriptFunctionsSource:sub(runtimeStart)
+-- UiTemplates deliberately begins at the same UI boundary and ends before
+-- the runtime boundary. Do not use ScriptFunctions' older embedded UI copy.
+local templateStart = findUniqueMarker(
+    uiSource,
+    UI_START_MARKER,
+    "UI start in UiTemplates"
+)
 
-if not string.find(uiSource, 'OverlayGui.Name = "PrisonLifeOverlay"', 1, true)
-    or not string.find(uiSource, 'MenuGui.Name = "PrisonLifeMenu"', 1, true)
-    or not string.find(uiSource, "CreateInfoRow(26,", 1, true) then
-    error(SOURCE_PREFIX .. " ScriptFunctions UI section is incomplete.", 0)
+local templateUi = uiSource:sub(templateStart)
+
+if string.find(templateUi, RUNTIME_START_MARKER, 1, true) then
+    error(SOURCE_PREFIX .. " UiTemplates unexpectedly contains runtime code.", 0)
 end
+
+-- These checks protect the current UI/runtime integration contract.
+local requiredUiParts = {
+    'OverlayGui.Name = "PrisonLifeOverlay"',
+    'MenuGui.Name = "PrisonLifeMenu"',
+    'local MapPage = Instance.new("CanvasGroup")',
+    'local MapManipulationTabButton = CreateTabButton(',
+    'CreateInfoRow(26,'
+}
+
+for _, requiredPart in ipairs(requiredUiParts) do
+    if not string.find(templateUi, requiredPart, 1, true) then
+        error(SOURCE_PREFIX .. " UiTemplates is missing required UI component: " .. requiredPart, 0)
+    end
+end
+
+-- Preserve ScriptFunctions' shared declarations and cleanup helpers, insert
+-- the current UI template, then append the runtime that references its locals.
+local prelude = scriptFunctionsSource:sub(1, uiStart - 1)
+local runtime = scriptFunctionsSource:sub(runtimeStart)
 
 local assembledSource = table.concat({
     prelude,
-    uiSource,
+    templateUi,
     runtime,
 }, "\n")
 
@@ -87,14 +130,19 @@ if not ok then
     error(SOURCE_PREFIX .. " Initialization failed: " .. tostring(runtimeError), 0)
 end
 
--- Confirm that both interface roots were actually parented to PlayerGui.
+-- Verify the interface tree, not just successful script execution.
 local localPlayer = game:GetService("Players").LocalPlayer
 local playerGui = localPlayer and localPlayer:FindFirstChildOfClass("PlayerGui")
+local menuGui = playerGui and playerGui:FindFirstChild("PrisonLifeMenu")
+local overlayGui = playerGui and playerGui:FindFirstChild("PrisonLifeOverlay")
+local mainWindow = menuGui and menuGui:FindFirstChild("MainWindow")
 
-if not playerGui
-    or not playerGui:FindFirstChild("PrisonLifeOverlay")
-    or not playerGui:FindFirstChild("PrisonLifeMenu") then
-    error(SOURCE_PREFIX .. " UI initialization ended without both ScreenGuis in PlayerGui.", 0)
+if not menuGui or not overlayGui or not mainWindow then
+    error(SOURCE_PREFIX .. " UI build incomplete: expected both ScreenGuis and MainWindow under PlayerGui.", 0)
+end
+
+if not menuGui.Enabled or not mainWindow.Visible then
+    error(SOURCE_PREFIX .. " UI exists but is not enabled/visible.", 0)
 end
 
 print(SOURCE_PREFIX .. " Interface loaded.")
