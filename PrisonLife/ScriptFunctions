@@ -218,6 +218,7 @@ local AIM_MIN_SPEED = 1
 local AIM_MAX_SPEED = 100
 local BACK_TURN_ANGLE = 40
 local TARGET_SCAN_INTERVAL = 0.05 -- 20 target scans per second
+local NPC_RECONCILE_INTERVAL = 2.5 -- fallback scan for missed or late NPC spawns
 local ESP_UPDATE_INTERVAL = 1 / 30 -- 30 visual updates per second
 local AUTO_FIRE_INTERVAL = 0.1 -- maximum 10 Tool activations per second
 
@@ -398,7 +399,6 @@ local function TweenTo(object, duration, properties, callback)
 
     return tween
 end
-
 local function AnimatePress(scale)
 
     TweenTo(scale, 0.09, {
@@ -797,8 +797,7 @@ local function CreateTabButton(text, position)
     button.Text = text
     button.TextColor3 = Colors.Muted
     button.Font = Enum.Font.GothamBold
-    button.TextSize = 10
-    button.Parent = TabBar
+    button.TextSize = 10    button.Parent = TabBar
 
     Instance.new("UICorner", button).CornerRadius = UDim.new(0, 9)
 
@@ -1197,8 +1196,7 @@ local function CreateSpeedSlider(order, configKey, title)
     track.Position = UDim2.fromOffset(14, 40)
     track.Size = UDim2.new(1, -28, 0, 7)
 
-    track.BackgroundColor3 = Colors.Dark
-    track.BorderSizePixel = 0
+    track.BackgroundColor3 = Colors.Dark    track.BorderSizePixel = 0
     track.Active = true
     track.Parent = row
 
@@ -1597,8 +1595,7 @@ local function CreateTeamSelector(order)
 
     local listLayout = Instance.new("UIListLayout")
     listLayout.Padding = UDim.new(0, 4)
-    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    listLayout.Parent = scroll
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder    listLayout.Parent = scroll
 
     local listPadding = Instance.new("UIPadding")
     listPadding.PaddingLeft = UDim.new(0, 2)
@@ -1997,8 +1994,7 @@ local function CreatePlayerSelector(order)
         clearButton.BackgroundColor3 = not Config.TargetPlayerFilterEnabled
             and Colors.Accent or Colors.Row
         clearButton.BorderSizePixel = 0
-        clearButton.AutoButtonColor = false
-        clearButton.Font = Enum.Font.GothamBold
+        clearButton.AutoButtonColor = false        clearButton.Font = Enum.Font.GothamBold
         clearButton.TextSize = 10
         clearButton.TextColor3 = not Config.TargetPlayerFilterEnabled
             and Colors.Black or Colors.White
@@ -2397,8 +2393,7 @@ local function CreateInfoRow(order, keyText, title, detail)
     local stroke = Instance.new("UIStroke")
     stroke.Color = Colors.Border
     stroke.Transparency = 0.66
-    stroke.Thickness = 1
-    stroke.Parent = row
+    stroke.Thickness = 1    stroke.Parent = row
 
     local key = Instance.new("TextLabel")
     key.AnchorPoint = Vector2.new(0, 0.5)
@@ -2797,8 +2792,7 @@ local function SetRectangleLayer(
 
     if width <= 0 or height <= 0 then
 
-        HideRectangleLayer(layer)
-        return
+        HideRectangleLayer(layer)        return
 
     end
 
@@ -2888,18 +2882,48 @@ end
 local function FindContainingModel(humanoid)
 
     local current = humanoid.Parent
+    local bestModel = nil
+    local bestScore = -1
 
+    -- Prefer the ancestor Model that actually contains the character rig.
+    -- NPCs sometimes place their Humanoid inside a nested model while the
+    -- body parts and root are stored in an outer model.
     while current and current ~= Workspace do
 
         if current:IsA("Model") then
-            return current
+            local score = 0
+
+            for _, partName in ipairs({
+                "HumanoidRootPart",
+                "RootPart",
+                "Root",
+                "Head",
+                "UpperTorso",
+                "LowerTorso",
+                "Torso"
+            }) do
+                local part = current:FindFirstChild(partName, true)
+                if part and part:IsA("BasePart") then
+                    if partName == "HumanoidRootPart" or partName == "RootPart" or partName == "Root" then
+                        score += 4
+                    elseif partName == "Head" then
+                        score += 3
+                    else
+                        score += 2
+                    end
+                end
+            end
+
+            if score > bestScore then
+                bestScore = score
+                bestModel = current
+            end
         end
 
         current = current.Parent
-
     end
 
-    return nil
+    return bestModel
 end
 
 --============================================================
@@ -3198,7 +3222,6 @@ local function TrackPlayerCharacter(player)
         SetCharacter(player.Character)
     end
 end
-
 for _, player in ipairs(Players:GetPlayers()) do
     TrackPlayerCharacter(player)
 end
@@ -3217,6 +3240,42 @@ for _, descendant in ipairs(Workspace:GetDescendants()) do
     end
 
 end
+
+-- Event-driven registration is the primary path. This low-frequency
+-- reconciliation pass is a fallback for NPCs that spawn in stages or
+-- whose Humanoid was missed while their model was being reparented.
+task.spawn(function()
+
+    while alive do
+        task.wait(NPC_RECONCILE_INTERVAL)
+
+        if not alive then
+            break
+        end
+
+        local scanOk, descendants = pcall(function()
+            return Workspace:GetDescendants()
+        end)
+
+        if scanOk then
+            for _, descendant in ipairs(descendants) do
+                if descendant:IsA("Humanoid") then
+                    local mappedModel = HumanoidToModel[descendant]
+                    local mappedEntry = mappedModel and Characters[mappedModel]
+
+                    if not mappedEntry
+                        or mappedEntry.Humanoid ~= descendant
+                        or not mappedModel:IsDescendantOf(Workspace) then
+
+                        HumanoidToModel[descendant] = nil
+                        RegisterHumanoid(descendant)
+                    end
+                end
+            end
+        end
+    end
+
+end)
 
 --============================================================
 -- FIXED LOCAL PLAYER LINE ORIGIN
@@ -3271,51 +3330,61 @@ end
 -- HEAD / CHEST
 --============================================================
 
+local function FindRigPart(model, names)
+
+    for _, name in ipairs(names) do
+        local part = model:FindFirstChild(name, true)
+
+        if part and part:IsA("BasePart") then
+            return part
+        end
+    end
+
+    return nil
+end
+
 local function GetTargetPoint(model)
 
     if Config.TargetPart == "Head" then
-
-        local head = model:FindFirstChild("Head")
-
-        if head and head:IsA("BasePart") then
+        local head = FindRigPart(model, {"Head"})
+        if head then
             return head
         end
-
     else
+        local torso = FindRigPart(model, {
+            "UpperTorso",
+            "Torso",
+            "LowerTorso"
+        })
 
-        local upperTorso = model:FindFirstChild("UpperTorso")
-
-        if upperTorso and upperTorso:IsA("BasePart") then
-            return upperTorso
-        end
-
-        local torso = model:FindFirstChild("Torso")
-
-        if torso and torso:IsA("BasePart") then
+        if torso then
             return torso
         end
-
     end
 
-    local root = model:FindFirstChild("HumanoidRootPart")
-
-    if root and root:IsA("BasePart") then
-        return root
-    end
-
-    return model.PrimaryPart
-
+    return GetRootPart(model)
 end
 
 local function GetRootPart(model)
 
-    local root = model:FindFirstChild("HumanoidRootPart")
+    local root = FindRigPart(model, {
+        "HumanoidRootPart",
+        "RootPart",
+        "Root",
+        "LowerTorso",
+        "Torso",
+        "UpperTorso"
+    })
 
-    if root and root:IsA("BasePart") then
+    if root then
         return root
     end
 
-    return model.PrimaryPart
+    if model.PrimaryPart and model.PrimaryPart:IsA("BasePart") then
+        return model.PrimaryPart
+    end
+
+    return FindRigPart(model, {"Head"})
 end
 
 --============================================================
@@ -3597,8 +3666,7 @@ local function ProjectSegment(camera, worldA, worldB)
         Vector2.new(screenA.X, screenA.Y),
         Vector2.new(screenB.X, screenB.Y),
         camera.ViewportSize.X,
-        camera.ViewportSize.Y
-    )
+        camera.ViewportSize.Y    )
 
 end
 
@@ -3998,7 +4066,6 @@ end
 local function GetTargetCandidates()
 
     local character = LocalPlayer.Character
-
     if not character then
         return {}
     end
@@ -4397,8 +4464,7 @@ local function ActivateEquippedTool(equippedTool, character)
     end)
 
     if not activated then
-        return false
-    end
+        return false    end
 
     task.wait(AUTO_FIRE_CLICK_HOLD)
 
