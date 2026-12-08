@@ -1,6 +1,7 @@
 -- Prison Life Edition / Assembling
--- Wave entry point. ScriptFunctions supplies the shared prelude and runtime;
--- UiTemplates supplies the replacement UI source between those two segments.
+-- Keep the UI and runtime from the same ScriptFunctions revision.
+-- UiTemplates is intentionally not substituted here: its current UI body
+-- diverges from the embedded UI and can break runtime/UI compatibility.
 
 local BASE_URL = "https://raw.githubusercontent.com/VNDev22/VHUB/refs/heads/main/PrisonLife/"
 local EDITION_NAME = "Prison Life Edition"
@@ -36,31 +37,9 @@ local function findUniqueMarker(source, marker, description)
 end
 
 local scriptFunctionsSource = fetchSource("ScriptFunctions")
-local uiModuleSource = fetchSource("UiTemplates")
 
--- UiTemplates is a module that returns its UI code as source text.
-local uiModuleChunk, uiModuleCompileError = loadstring(
-    uiModuleSource,
-    "@PrisonLife/UiTemplates"
-)
-
-if not uiModuleChunk then
-    error(SOURCE_PREFIX .. " UiTemplates compile error: " .. tostring(uiModuleCompileError), 0)
-end
-
-local uiOk, templates = pcall(uiModuleChunk)
-
-if not uiOk then
-    error(SOURCE_PREFIX .. " UiTemplates loading error: " .. tostring(templates), 0)
-end
-
-if type(templates) ~= "string" or templates == "" then
-    error(SOURCE_PREFIX .. " UiTemplates did not return source text.", 0)
-end
-
--- ScriptFunctions currently contains an older embedded UI section.
--- Replace only that section with UiTemplates, preserving the shared locals
--- and the original runtime that follows it.
+-- Use the UI block shipped with the same file as the runtime. This preserves
+-- shared locals and avoids mixing two UI revisions with different layouts.
 local uiStart = findUniqueMarker(
     scriptFunctionsSource,
     UI_START_MARKER,
@@ -77,19 +56,19 @@ if runtimeStart <= uiStart then
     error(SOURCE_PREFIX .. " ScriptFunctions has an invalid UI/runtime section order.", 0)
 end
 
-if not string.find(templates, "REMOVE PREVIOUS GUI", 1, true)
-    or not string.find(templates, "CreateInfoRow(26,", 1, true) then
-    error(SOURCE_PREFIX .. " UiTemplates is missing expected UI section content.", 0)
-end
-
 local prelude = scriptFunctionsSource:sub(1, uiStart - 1)
+local uiSource = scriptFunctionsSource:sub(uiStart, runtimeStart - 1)
 local runtime = scriptFunctionsSource:sub(runtimeStart)
+
+if not string.find(uiSource, 'OverlayGui.Name = "PrisonLifeOverlay"', 1, true)
+    or not string.find(uiSource, 'MenuGui.Name = "PrisonLifeMenu"', 1, true)
+    or not string.find(uiSource, "CreateInfoRow(26,", 1, true) then
+    error(SOURCE_PREFIX .. " ScriptFunctions UI section is incomplete.", 0)
+end
 
 local assembledSource = table.concat({
     prelude,
-    "\n-- ===== UI TEMPLATES =====\n",
-    templates,
-    "\n-- ===== SCRIPT RUNTIME =====\n",
+    uiSource,
     runtime,
 }, "\n")
 
@@ -105,5 +84,17 @@ end
 local ok, runtimeError = pcall(mainChunk)
 
 if not ok then
-    error(SOURCE_PREFIX .. " Runtime error: " .. tostring(runtimeError), 0)
+    error(SOURCE_PREFIX .. " Initialization failed: " .. tostring(runtimeError), 0)
 end
+
+-- Confirm that both interface roots were actually parented to PlayerGui.
+local localPlayer = game:GetService("Players").LocalPlayer
+local playerGui = localPlayer and localPlayer:FindFirstChildOfClass("PlayerGui")
+
+if not playerGui
+    or not playerGui:FindFirstChild("PrisonLifeOverlay")
+    or not playerGui:FindFirstChild("PrisonLifeMenu") then
+    error(SOURCE_PREFIX .. " UI initialization ended without both ScreenGuis in PlayerGui.", 0)
+end
+
+print(SOURCE_PREFIX .. " Interface loaded.")
