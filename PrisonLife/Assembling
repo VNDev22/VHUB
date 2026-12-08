@@ -77,13 +77,15 @@ end
 
 -- UiTemplates deliberately begins at the same UI boundary and ends before
 -- the runtime boundary. Do not use ScriptFunctions' older embedded UI copy.
-local templateStart = findUniqueMarker(
+findUniqueMarker(
     uiSource,
     UI_START_MARKER,
     "UI start in UiTemplates"
 )
 
-local templateUi = uiSource:sub(templateStart)
+-- Keep the complete template source: its monochrome theme override appears
+-- before the REMOVE PREVIOUS GUI marker and must run before UI construction.
+local templateUi = uiSource
 
 if string.find(templateUi, RUNTIME_START_MARKER, 1, true) then
     error(SOURCE_PREFIX .. " UiTemplates unexpectedly contains runtime code.", 0)
